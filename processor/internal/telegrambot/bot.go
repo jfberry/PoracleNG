@@ -229,7 +229,7 @@ func (b *Bot) handleUpdate(ctx context.Context, _ *gotgbot.Bot, u *models.Update
 // handleChannelPost reacts to /identify in a channel — the only
 // channel-post case Poracle responds to.
 func (b *Bot) handleChannelPost(m *models.Message) {
-	if strings.HasPrefix(m.Text, "/identify") {
+	if strings.HasPrefix(stripBotMentions(m.Text, b.username), "/identify") {
 		reply := fmt.Sprintf("This channel is id: [ %d ] and your id is: unknown - this is a channel (and can't be used for bot registration)", m.Chat.ID)
 		_, _ = b.sendTopicMessage(m.Chat.ID, m.MessageThreadID, reply)
 	}
@@ -240,8 +240,15 @@ func (b *Bot) handleMessage(m *models.Message) {
 		return
 	}
 
+	// "/command@ourbot" is the same as "/command"; commands addressed to
+	// another bot ("/command@OtherBot") are dropped.
+	text := stripBotMentions(m.Text, b.username)
+	if m.Text != "" && strings.TrimSpace(text) == "" {
+		return
+	}
+
 	// /identify — always respond, no registration required
-	if strings.HasPrefix(m.Text, "/identify") {
+	if strings.HasPrefix(text, "/identify") {
 		var reply string
 		if m.Chat.Type == models.ChatTypePrivate {
 			reply = fmt.Sprintf("This is a private message and your id is: [ %d ]", m.From.ID)
@@ -254,7 +261,6 @@ func (b *Bot) handleMessage(m *models.Message) {
 		return
 	}
 
-	text := m.Text
 	if text == "" {
 		// Handle location messages as /location lat,lon
 		if m.Location != nil {
