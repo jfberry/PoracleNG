@@ -8,7 +8,10 @@ import (
 )
 
 // NewSlogLogger returns a slog.Logger that writes into the global logrus
-// logger, mapping slog levels to the matching logrus levels.
+// logger, mapping slog levels to the matching logrus levels. Records below
+// Info are dropped even when logrus is at debug: disgo's debug output
+// includes REST request and response bodies, which carry webhook tokens and
+// interaction-token URLs.
 func NewSlogLogger() *slog.Logger {
 	return slog.New(&logrusHandler{})
 }
@@ -18,11 +21,17 @@ type logrusHandler struct {
 	prefix string
 }
 
+// minLevel is the lowest slog level forwarded (see NewSlogLogger).
+const minLevel = slog.LevelInfo
+
 func (h *logrusHandler) Enabled(_ context.Context, l slog.Level) bool {
-	return log.IsLevelEnabled(toLogrus(l))
+	return l >= minLevel && log.IsLevelEnabled(toLogrus(l))
 }
 
 func (h *logrusHandler) Handle(_ context.Context, r slog.Record) error {
+	if r.Level < minLevel {
+		return nil
+	}
 	fields := log.Fields{}
 	for _, a := range h.attrs {
 		addAttr(fields, "", a)

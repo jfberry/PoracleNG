@@ -1,6 +1,7 @@
 package disgoutil
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -76,11 +77,12 @@ func TestSlogToLogrus(t *testing.T) {
 	l.Error("err")
 	l.With("k", "v").WithGroup("g").Info("child", "x", 1, slog.Group("sub", "y", 2), "", "skipped")
 
+	// The Debug record is dropped (TestSlogDropsDisgoDebug).
 	e := hook.AllEntries()
-	if len(e) != 5 {
+	if len(e) != 4 {
 		t.Fatalf("entries = %d", len(e))
 	}
-	want := []log.Level{log.WarnLevel, log.DebugLevel, log.InfoLevel, log.ErrorLevel, log.InfoLevel}
+	want := []log.Level{log.WarnLevel, log.InfoLevel, log.ErrorLevel, log.InfoLevel}
 	for i, w := range want {
 		if e[i].Level != w {
 			t.Errorf("entry %d level = %v, want %v", i, e[i].Level, w)
@@ -89,7 +91,7 @@ func TestSlogToLogrus(t *testing.T) {
 	if e[0].Message != "hello" || e[0].Data["k"] != "v" {
 		t.Errorf("bad warn entry: %+v", e[0])
 	}
-	d := e[4].Data
+	d := e[3].Data
 	if d["k"] != "v" || d["g.x"] != int64(1) || d["g.sub.y"] != int64(2) {
 		t.Errorf("bad child fields: %v", d)
 	}
@@ -105,5 +107,30 @@ func TestSlogToLogrus(t *testing.T) {
 	l.Info("dropped")
 	if n := len(hook.AllEntries()); n != 0 {
 		t.Errorf("below-level record not dropped: %d", n)
+	}
+}
+
+// disgo's debug records carry REST request and response bodies (webhook
+// tokens, interaction-token URLs), so the bridge forwards nothing below Info,
+// even when logrus is at debug.
+func TestSlogDropsDisgoDebug(t *testing.T) {
+	hook := test.NewGlobal()
+	defer hook.Reset()
+	prev := log.GetLevel()
+	log.SetLevel(log.DebugLevel)
+	defer log.SetLevel(prev)
+
+	l := NewSlogLogger()
+	if l.Enabled(context.Background(), slog.LevelDebug) {
+		t.Error("Debug enabled with logrus at debug")
+	}
+	l.Debug("request", "body", `{"token":"secret"}`)
+	l.Log(context.Background(), slog.LevelDebug-4, "trace")
+	if n := len(hook.AllEntries()); n != 0 {
+		t.Fatalf("debug records forwarded: %+v", hook.AllEntries())
+	}
+	l.Info("inf")
+	if e := hook.AllEntries(); len(e) != 1 || e[0].Level != log.InfoLevel || e[0].Message != "inf" {
+		t.Fatalf("info record: %+v", e)
 	}
 }
