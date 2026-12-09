@@ -763,10 +763,10 @@ func (b *Bot) handleDiscordCommand(s *discordgo.Session, m *discordgo.MessageCre
 		b.handleWebhook(m, args)
 		return true
 	case "cmd.role":
-		b.handleRole(s, m, args)
+		b.handleRole(m, args)
 		return true
 	case "cmd.poracle_emoji":
-		b.handleEmoji(s, m, args)
+		b.handleEmoji(m, args)
 		return true
 	case "cmd.autocreate":
 		b.handleAutocreate(s, m, args, rawArgs)

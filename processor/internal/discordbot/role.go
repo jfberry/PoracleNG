@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
@@ -16,18 +17,18 @@ import (
 // userRe matches user<id>, user:id, or userid (case-insensitive).
 var userRe = regexp.MustCompile(`(?i)^user[:<]?(\S+?)>?$`)
 
-func (b *Bot) handleRole(s *discordgo.Session, m *discordgo.MessageCreate, args []string) {
+func (b *Bot) handleRole(m *discordgo.MessageCreate, args []string) {
 	isDM := m.GuildID == ""
 	isAdmin := bot.IsAdmin(b.Cfg, "discord", m.Author.ID)
 
 	if !isAdmin && !isDM {
-		s.ChannelMessageSend(m.ChannelID,
+		_, _ = b.sendText(m.ChannelID,
 			b.Translations.For(b.Cfg.General.Locale).T("msg.dm_only"))
 		return
 	}
 
 	if len(b.Cfg.Discord.RoleSubscriptions) == 0 {
-		s.MessageReactionAdd(m.ChannelID, m.ID, "🙅")
+		_ = b.react(m.ChannelID, m.ID, "🙅")
 		return
 	}
 
@@ -45,7 +46,7 @@ func (b *Bot) handleRole(s *discordgo.Session, m *discordgo.MessageCreate, args 
 	var adminDisable int
 	err := b.DB.Get(&adminDisable, `SELECT admin_disable FROM humans WHERE id = ? LIMIT 1`, targetID)
 	if err != nil || adminDisable != 0 {
-		s.MessageReactionAdd(m.ChannelID, m.ID, "🙅")
+		_ = b.react(m.ChannelID, m.ID, "🙅")
 		return
 	}
 
@@ -71,24 +72,24 @@ func (b *Bot) handleRole(s *discordgo.Session, m *discordgo.MessageCreate, args 
 
 	switch subcommand {
 	case "", "list":
-		b.handleRoleList(s, m, targetID, roleSubMap, tr, false)
+		b.handleRoleList(m, targetID, roleSubMap, tr, false)
 	case "membership":
-		b.handleRoleList(s, m, targetID, roleSubMap, tr, true)
+		b.handleRoleList(m, targetID, roleSubMap, tr, true)
 	case "add":
-		b.handleRoleToggle(s, m, targetID, filteredArgs[1:], roleSubMap, tr, true)
+		b.handleRoleToggle(m, targetID, filteredArgs[1:], roleSubMap, tr, true)
 	case "remove":
-		b.handleRoleToggle(s, m, targetID, filteredArgs[1:], roleSubMap, tr, false)
+		b.handleRoleToggle(m, targetID, filteredArgs[1:], roleSubMap, tr, false)
 	default:
 		prefix := b.Cfg.Discord.Prefix
 		if prefix == "" {
 			prefix = "!"
 		}
-		s.ChannelMessageSend(m.ChannelID,
+		_, _ = b.sendText(m.ChannelID,
 			tr.Tf("msg.role.usage", prefix))
 	}
 }
 
-func (b *Bot) handleRoleList(s *discordgo.Session, m *discordgo.MessageCreate,
+func (b *Bot) handleRoleList(m *discordgo.MessageCreate,
 	targetID string, roleSubMap map[string]config.RoleSubscriptionEntry,
 	tr interface {
 		T(string) string
@@ -148,19 +149,19 @@ func (b *Bot) handleRoleList(s *discordgo.Session, m *discordgo.MessageCreate,
 
 	if len(text) > 2000 {
 		// Send as file attachment
-		s.ChannelMessageSendComplex(targetChannel, &discordgo.MessageSend{
+		_, _ = b.sendMessage(targetChannel, discord.MessageCreate{
 			Content: "Role List",
-			Files: []*discordgo.File{{
+			Files: []*discord.File{{
 				Name:   "rolelist.txt",
 				Reader: strings.NewReader(text),
 			}},
 		})
 		return
 	}
-	s.ChannelMessageSend(targetChannel, text)
+	_, _ = b.sendText(targetChannel, text)
 }
 
-func (b *Bot) handleRoleToggle(s *discordgo.Session, m *discordgo.MessageCreate,
+func (b *Bot) handleRoleToggle(m *discordgo.MessageCreate,
 	targetID string, roleArgs []string,
 	roleSubMap map[string]config.RoleSubscriptionEntry,
 	tr interface {
@@ -169,6 +170,7 @@ func (b *Bot) handleRoleToggle(s *discordgo.Session, m *discordgo.MessageCreate,
 	},
 	set bool) {
 
+	roles := b.newRolesClient()
 	for _, roleArg := range roleArgs {
 		// Skip user override args
 		if userRe.MatchString(roleArg) {
@@ -179,13 +181,13 @@ func (b *Bot) handleRoleToggle(s *discordgo.Session, m *discordgo.MessageCreate,
 		found := false
 
 		for guildID, entry := range roleSubMap {
-			_, err := s.Guild(guildID)
+			_, err := roles.Guild(guildID)
 			if err != nil {
 				log.Warnf("discord bot: fetch guild %s for role toggle: %v", guildID, err)
 				continue
 			}
 
-			member, err := s.GuildMember(guildID, targetID)
+			member, err := roles.GuildMember(guildID, targetID)
 			if err != nil {
 				log.Warnf("discord bot: fetch member %s in guild %s: %v", targetID, guildID, err)
 				continue
@@ -201,21 +203,21 @@ func (b *Bot) handleRoleToggle(s *discordgo.Session, m *discordgo.MessageCreate,
 				if strings.ToLower(strings.ReplaceAll(desc, "_", " ")) == roleName {
 					found = true
 					if set {
-						if err := s.GuildMemberRoleAdd(guildID, targetID, roleID); err != nil {
+						if err := roles.GuildMemberRoleAdd(guildID, targetID, roleID); err != nil {
 							log.Warnf("discord bot: add role %s to %s: %v", desc, targetID, err)
-							s.ChannelMessageSend(m.ChannelID,
+							_, _ = b.sendText(m.ChannelID,
 								fmt.Sprintf("Failed to add role %s — check bot permissions", desc))
 						} else {
-							s.ChannelMessageSend(m.ChannelID,
+							_, _ = b.sendText(m.ChannelID,
 								tr.Tf("msg.role.granted", desc))
 						}
 					} else {
-						if err := s.GuildMemberRoleRemove(guildID, targetID, roleID); err != nil {
+						if err := roles.GuildMemberRoleRemove(guildID, targetID, roleID); err != nil {
 							log.Warnf("discord bot: remove role %s from %s: %v", desc, targetID, err)
-							s.ChannelMessageSend(m.ChannelID,
+							_, _ = b.sendText(m.ChannelID,
 								fmt.Sprintf("Failed to remove role %s — check bot permissions", desc))
 						} else {
-							s.ChannelMessageSend(m.ChannelID,
+							_, _ = b.sendText(m.ChannelID,
 								tr.Tf("msg.role.removed", desc))
 						}
 					}
@@ -231,28 +233,28 @@ func (b *Bot) handleRoleToggle(s *discordgo.Session, m *discordgo.MessageCreate,
 							// Add this role and remove others in the same exclusive set
 							for otherDesc, otherRoleID := range exSet {
 								if otherRoleID == roleID {
-									if err := s.GuildMemberRoleAdd(guildID, targetID, roleID); err != nil {
+									if err := roles.GuildMemberRoleAdd(guildID, targetID, roleID); err != nil {
 										log.Warnf("discord bot: add exclusive role %s to %s: %v", desc, targetID, err)
-										s.ChannelMessageSend(m.ChannelID,
+										_, _ = b.sendText(m.ChannelID,
 											fmt.Sprintf("Failed to add role %s — check bot permissions", otherDesc))
 									} else {
-										s.ChannelMessageSend(m.ChannelID,
+										_, _ = b.sendText(m.ChannelID,
 											tr.Tf("msg.role.granted", otherDesc))
 									}
 								} else if memberRoles[otherRoleID] {
-									if err := s.GuildMemberRoleRemove(guildID, targetID, otherRoleID); err != nil {
+									if err := roles.GuildMemberRoleRemove(guildID, targetID, otherRoleID); err != nil {
 										log.Warnf("discord bot: remove exclusive role %s from %s: %v", otherDesc, targetID, err)
 									} else {
-										s.ChannelMessageSend(m.ChannelID,
+										_, _ = b.sendText(m.ChannelID,
 											tr.Tf("msg.role.removed", otherDesc))
 									}
 								}
 							}
 						} else {
-							if err := s.GuildMemberRoleRemove(guildID, targetID, roleID); err != nil {
+							if err := roles.GuildMemberRoleRemove(guildID, targetID, roleID); err != nil {
 								log.Warnf("discord bot: remove role %s from %s: %v", desc, targetID, err)
 							} else {
-								s.ChannelMessageSend(m.ChannelID,
+								_, _ = b.sendText(m.ChannelID,
 									tr.Tf("msg.role.removed", desc))
 							}
 						}
@@ -262,7 +264,7 @@ func (b *Bot) handleRoleToggle(s *discordgo.Session, m *discordgo.MessageCreate,
 		}
 
 		if !found {
-			s.ChannelMessageSend(m.ChannelID,
+			_, _ = b.sendText(m.ChannelID,
 				tr.Tf("msg.role.unknown", roleArg))
 		}
 	}
