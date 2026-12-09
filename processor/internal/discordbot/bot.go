@@ -183,8 +183,20 @@ func (b *Bot) newGatewayClient(token, activity string) (*disgobot.Client, error)
 // onReady releases the READY barrier. disgo's READY handler stores the self
 // user and the unready guilds in the cache before it dispatches events.Ready,
 // so once this runs the cache holds them. Later READYs (re-identify after a
-// failed resume) are no-ops here.
-func (b *Bot) onReady(_ *events.Ready) {
+// failed resume) only clear the members below.
+//
+// A READY starts a fresh session, and disgo's GUILD_CREATE adds members
+// without dropping the old ones, so roles revoked while disconnected would
+// stay cached. The members of every guild READY lists are dropped. Events
+// are dispatched asynchronously, so this can run after a guild's
+// GUILD_CREATE has re-added a few members; dropping those too costs only a
+// cache miss (REST fallback), never a stale role.
+func (b *Bot) onReady(e *events.Ready) {
+	if c := b.caches(); c != nil && e != nil {
+		for _, g := range e.Guilds {
+			c.RemoveMembersByGuildID(g.ID)
+		}
+	}
 	b.readyOnce.Do(func() {
 		if b.readyCh != nil {
 			close(b.readyCh)
@@ -736,28 +748,9 @@ func (b *Bot) handleMessage(m *message) {
 	var userRoles []string
 	rolesFetched := false
 	fetchRoles := func() []string {
-		if rolesFetched {
-			return userRoles
-		}
-		rolesFetched = true
-		if guildID != "" {
-			// Channel context — use the message's current guild.
-			// Gateway state cache first, REST fallback.
-			if cached, ok := b.cachedMember(guildID, m.Author.ID); ok {
-				userRoles = discordroles.MemberRoleIDs(guildID, cached)
-			} else if member, err := b.newRolesClient().GuildMember(guildID, m.Author.ID); err == nil && member != nil {
-				userRoles = discordroles.MemberRoleIDs(guildID, member.Roles)
-			}
-		} else if len(b.Cfg.Discord.Guilds) > 0 {
-			// DM context — Discord doesn't tell us the user's guild
-			// memberships from a DM, so we walk every configured guild
-			// and union the user's roles across them. Mirrors
-			// PoracleJS's getUserRoles DM branch; without this,
-			// role-gated command_security silently blocks DM users who
-			// have the right role but trigger the command from DM.
-			if roleIDs, err := discordroles.GetUserRoleIDs(b.newRolesClient(), b.Cfg.Discord.Guilds, m.Author.ID); err == nil {
-				userRoles = roleIDs
-			}
+		if !rolesFetched {
+			rolesFetched = true
+			userRoles = b.messageRoles(m)
 		}
 		return userRoles
 	}
@@ -912,6 +905,39 @@ func (b *Bot) handleMessage(m *message) {
 		replies = bot.ApplyMaintenanceSuffix(replies, b.Dispatcher, tr.T("cmd.maintenance.active_suffix"))
 		b.sendReplies(m, replies)
 	}
+}
+
+// messageRoles returns the role IDs (with the guild's @everyone role) the
+// author of m holds, for command_security and delegated-admin checks.
+func (b *Bot) messageRoles(m *message) []string {
+	if m.GuildID != "" {
+		// Channel context — use the message's current guild. The member on
+		// the MESSAGE_CREATE is current; the gateway cache can hold roles
+		// from before a reconnect, so it (then REST) is only the fallback
+		// for a message without one.
+		if m.HasMember {
+			return discordroles.MemberRoleIDs(m.GuildID, m.MemberRoles)
+		}
+		if cached, ok := b.cachedMember(m.GuildID, m.Author.ID); ok {
+			return discordroles.MemberRoleIDs(m.GuildID, cached)
+		}
+		if member, err := b.newRolesClient().GuildMember(m.GuildID, m.Author.ID); err == nil && member != nil {
+			return discordroles.MemberRoleIDs(m.GuildID, member.Roles)
+		}
+		return nil
+	}
+	if len(b.Cfg.Discord.Guilds) > 0 {
+		// DM context — Discord doesn't tell us the user's guild
+		// memberships from a DM, so we walk every configured guild
+		// and union the user's roles across them. Mirrors
+		// PoracleJS's getUserRoles DM branch; without this,
+		// role-gated command_security silently blocks DM users who
+		// have the right role but trigger the command from DM.
+		if roleIDs, err := discordroles.GetUserRoleIDs(b.newRolesClient(), b.Cfg.Discord.Guilds, m.Author.ID); err == nil {
+			return roleIDs
+		}
+	}
+	return nil
 }
 
 // handleDiscordCommand dispatches Discord-specific commands that call the

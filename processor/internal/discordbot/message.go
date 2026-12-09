@@ -16,6 +16,12 @@ type message struct {
 	GuildID   string
 	Content   string
 	Author    *messageAuthor
+
+	// MemberRoles are the author's guild role IDs as the MESSAGE_CREATE
+	// carried them, when HasMember is set (a guild message from a user; not
+	// a DM, a webhook or a synthesised message).
+	MemberRoles []string
+	HasMember   bool
 }
 
 // messageAuthor is who wrote a message.
@@ -43,6 +49,12 @@ func messageFromEvent(e *events.MessageCreate) *message {
 	}
 	if e.GuildID != nil {
 		m.GuildID = disgoutil.IDOrEmpty(*e.GuildID)
+		if mem := e.Message.Member; mem != nil {
+			m.HasMember = true
+			for _, r := range mem.RoleIDs {
+				m.MemberRoles = append(m.MemberRoles, disgoutil.IDString(r))
+			}
+		}
 	}
 	return m
 }
