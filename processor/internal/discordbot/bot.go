@@ -621,10 +621,24 @@ func (b *Bot) Close() {
 	if b.stopCh != nil {
 		close(b.stopCh)
 	}
+	b.reconciliation.Stop()
 	if b.stopKeepAlive != nil {
 		b.stopKeepAlive()
 	}
 	b.closeGateway()
+}
+
+// shuttingDown reports whether Close has begun.
+func (b *Bot) shuttingDown() bool {
+	if b.stopCh == nil {
+		return false
+	}
+	select {
+	case <-b.stopCh:
+		return true
+	default:
+		return false
+	}
 }
 
 // closeGateway closes only the gateway connection. bot.Client.Close would
@@ -1091,7 +1105,7 @@ func (b *Bot) onGuildMemberRemove(e *events.GuildMemberLeave) {
 
 // reconcileMemberEvent re-checks one user after a member event.
 func (b *Bot) reconcileMemberEvent(userID snowflake.ID) {
-	if b.reconciliation == nil || !b.Cfg.Discord.CheckRole || userID == 0 {
+	if b.reconciliation == nil || !b.Cfg.Discord.CheckRole || userID == 0 || b.shuttingDown() {
 		return
 	}
 	go b.reconciliation.ReconcileSingleUser(disgoutil.IDString(userID), b.Cfg.Reconciliation.Discord.RemoveInvalidUsers)

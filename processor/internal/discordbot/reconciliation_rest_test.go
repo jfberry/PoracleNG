@@ -2,12 +2,14 @@ package discordbot
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/rest"
@@ -355,17 +357,66 @@ func TestReconcileSingleUser_MemberKeepsRoleAndName(t *testing.T) {
 	}
 }
 
-// A non-404 lookup error is skipped as before (logged, guild contributes no
-// roles); this keeps the old behaviour exactly.
+// A non-404 lookup error aborts the single-user reconcile: the guild's roles
+// are unknown, so the user must not be disabled, deleted or DM'd as if they
+// had lost the role. That includes the "rate limiter closed" error every
+// request gets once the REST client is shut down.
 func TestReconcileSingleUser_OtherErrorSkipsGuild(t *testing.T) {
-	cfg := roleConfig("ignore")
+	errs := map[string]error{
+		"500":                 &rest.Error{Response: &http.Response{StatusCode: 500}},
+		"rate limiter closed": errors.New("rate limiter closed"),
+	}
+	for _, mode := range []string{"disable-user", "delete"} {
+		for name, lookupErr := range errs {
+			t.Run(mode+"/"+name, func(t *testing.T) {
+				cfg := roleConfig(mode)
+				cfg.Discord.LostRoleMessage = "bye"
+				ms := store.NewMockHumanStore()
+				ms.AddHuman(&store.Human{ID: "42", Type: "discord:user", Enabled: true, Name: "n"})
+				stub := &reconRESTStub{memberErr: lookupErr}
+				r := NewReconciliation(stub, ms, cfg, nil, nil, nil)
+				r.ReconcileSingleUser("42", true)
+				if len(stub.memberGets) != 1 {
+					t.Fatalf("GetMember calls = %v, want one", stub.memberGets)
+				}
+				if m := mutated(ms); len(m) != 0 {
+					t.Fatalf("human mutated after a failed lookup: %v", m)
+				}
+				if len(stub.dms) != 0 || len(stub.sent) != 0 {
+					t.Fatalf("DM sent after a failed lookup: dms %v sent %+v", stub.dms, stub.sent)
+				}
+			})
+		}
+	}
+}
+
+// Once the bot is shutting down no single-user reconcile runs: no lookup and
+// no change, so the closed REST client cannot turn into lost roles.
+func TestReconcileSingleUser_SkippedDuringShutdown(t *testing.T) {
+	cfg := roleConfig("delete")
+	cfg.Discord.CheckRole = true
 	ms := store.NewMockHumanStore()
 	ms.AddHuman(&store.Human{ID: "42", Type: "discord:user", Enabled: true, Name: "n"})
-	stub := &reconRESTStub{memberErr: &rest.Error{Response: &http.Response{StatusCode: 500}}}
+	stub := &reconRESTStub{}
 	r := NewReconciliation(stub, ms, cfg, nil, nil, nil)
+	b := &Bot{stopCh: make(chan struct{}), reconciliation: r}
+	b.Cfg = cfg
+	b.Close()
+
 	r.ReconcileSingleUser("42", true)
-	if !slices.Contains(ms.Calls, "Get") {
-		t.Fatalf("reconcile did not proceed after a 500: %v", ms.Calls)
+	if err := b.ReconcileUserNow("42"); err != nil {
+		t.Fatalf("ReconcileUserNow: %v", err)
+	}
+	b.reconcileMemberEvent(42)
+	if b.postRegisterHook() != nil {
+		b.postRegisterHook()("42")
+	}
+	time.Sleep(50 * time.Millisecond) // any goroutine the event path started
+	if len(stub.memberGets) != 0 {
+		t.Fatalf("GetMember called during shutdown: %v", stub.memberGets)
+	}
+	if m := mutated(ms); len(m) != 0 {
+		t.Fatalf("human mutated during shutdown: %v", m)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/disgoorg/disgo/discord"
@@ -51,6 +52,11 @@ type Reconciliation struct {
 	stateMgr *state.Manager
 	log      *log.Entry
 
+	// stopping is set by Stop when the bot shuts down. A reconcile started
+	// after that would run against a REST client that is closing (every
+	// request fails), so it is skipped.
+	stopping atomic.Bool
+
 	// Greeting rate limiting: max 10 per minute to avoid Discord ban.
 	greetingCount      int
 	lastGreetingMinute int64
@@ -75,6 +81,19 @@ func NewReconciliation(
 		stateMgr:     stateMgr,
 		log:          log.WithField("component", "reconciliation-discord"),
 	}
+}
+
+// Stop marks the reconciler as shutting down: single-user reconciles and the
+// periodic sync started from now on do nothing.
+func (r *Reconciliation) Stop() {
+	if r != nil {
+		r.stopping.Store(true)
+	}
+}
+
+// stopped reports whether Stop has been called.
+func (r *Reconciliation) stopped() bool {
+	return r == nil || r.stopping.Load()
 }
 
 // fences returns the live fence list, or nil when no state is loaded. nil
@@ -193,6 +212,10 @@ func roleIDStrings(ids []snowflake.ID) []string {
 // SyncDiscordRole performs a full periodic reconciliation of Discord users.
 // It loads all humans, loads all guild members, and reconciles each.
 func (r *Reconciliation) SyncDiscordRole(registerNewUsers, syncNames, removeInvalidUsers bool) {
+	if r.stopped() {
+		r.log.Info("User role check skipped: shutting down")
+		return
+	}
 	r.log.Info("User role membership to Poracle users starting...")
 
 	usersToCheck, err := r.humanStore.ListByType("discord:user")
@@ -219,6 +242,10 @@ func (r *Reconciliation) SyncDiscordRole(registerNewUsers, syncNames, removeInva
 	checked := make(map[string]bool, len(usersToCheck))
 
 	for _, user := range usersToCheck {
+		if r.stopped() {
+			r.log.Info("User role check stopped: shutting down")
+			return
+		}
 		checked[user.ID] = true
 		r.ReconcileUser(user.ID, user, discordUserList[user.ID], syncNames, removeInvalidUsers)
 	}
@@ -226,6 +253,10 @@ func (r *Reconciliation) SyncDiscordRole(registerNewUsers, syncNames, removeInva
 	if registerNewUsers {
 		r.log.Info("Find qualified users missing from Poracle users starting...")
 		for id, discordUser := range discordUserList {
+			if r.stopped() {
+				r.log.Info("User role check stopped: shutting down")
+				return
+			}
 			if !isAdminID(r.cfg, id) && !checked[id] {
 				r.ReconcileUser(id, nil, discordUser, syncNames, removeInvalidUsers)
 			}
@@ -241,6 +272,10 @@ func (r *Reconciliation) SyncDiscordRole(registerNewUsers, syncNames, removeInva
 func (r *Reconciliation) ReconcileSingleUser(id string, removeInvalidUsers bool) {
 	// Never reconcile admins — they should not be disabled by role changes
 	if isAdminID(r.cfg, id) {
+		return
+	}
+	if r.stopped() {
+		r.log.Debugf("Check (single) user %s skipped: shutting down", id)
 		return
 	}
 
@@ -281,8 +316,11 @@ func (r *Reconciliation) ReconcileSingleUser(id string, removeInvalidUsers bool)
 			if disgoutil.RESTStatus(err) == 404 {
 				continue
 			}
-			r.log.Warnf("Cannot load guild %s member %s: %v", guildID, id, err)
-			continue
+			// Any other error leaves this guild's roles unknown. Reconciling
+			// on the roles from the other guilds could disable or delete
+			// the user (or prune their areas), so nothing changes.
+			r.log.Warnf("Check (single) user %s skipped: cannot load guild %s member: %v", id, guildID, err)
+			return
 		}
 
 		if member != nil {
