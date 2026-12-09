@@ -436,8 +436,8 @@ func (b *Bot) SyncOneRule(s *discordgo.Session, rule config.AutocreateRule, opts
 	// Build the actor from the bot's own identity. The bulk runner has no
 	// originating MessageCreate; commands run as the bot user.
 	actor := &autocreateActor{
-		UserID:    s.State.User.ID,
-		UserName:  s.State.User.Username,
+		UserID:    b.botUserID(),
+		UserName:  b.botUserName(),
 		ChannelID: "",
 	}
 

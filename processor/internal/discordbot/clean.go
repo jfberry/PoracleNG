@@ -54,7 +54,7 @@ func (b *Bot) handleClean(s *discordgo.Session, m *discordgo.MessageCreate) {
 	cutoff := time.Now().Add(-bulkDeleteAgeLimit)
 	var recent, old []string
 	for _, msg := range messages {
-		if msg.Author == nil || msg.Author.ID != s.State.User.ID {
+		if msg.Author == nil || msg.Author.ID != b.botUserID() {
 			continue
 		}
 		if msg.Timestamp.After(cutoff) {

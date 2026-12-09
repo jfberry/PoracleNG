@@ -7,10 +7,16 @@ import (
 )
 
 // rolesClient implements discordroles.Client over a discordgo session.
-type rolesClient struct{ s *discordgo.Session }
+type rolesClient struct {
+	b *Bot
+	s *discordgo.Session
+}
 
-// NewRolesClient wraps a discordgo session as a discordroles.Client.
-func NewRolesClient(s *discordgo.Session) discordroles.Client { return &rolesClient{s: s} }
+// newRolesClient wraps a discordgo session as a discordroles.Client; cache
+// reads go through the bot's accessors.
+func (b *Bot) newRolesClient(s *discordgo.Session) discordroles.Client {
+	return &rolesClient{b: b, s: s}
+}
 
 // RolesClient returns the bot's discordroles.Client, or an untyped nil when
 // the bot or its session is absent.
@@ -18,7 +24,7 @@ func (b *Bot) RolesClient() discordroles.Client {
 	if b == nil || b.session == nil {
 		return nil
 	}
-	return NewRolesClient(b.session)
+	return b.newRolesClient(b.session)
 }
 
 func toRoles(in []*discordgo.Role) []discordroles.Role {
@@ -99,12 +105,5 @@ func (c *rolesClient) User(id string) (*discordroles.User, error) {
 }
 
 func (c *rolesClient) GuildIDs() []string {
-	if c.s.State == nil {
-		return nil
-	}
-	ids := make([]string, 0, len(c.s.State.Guilds))
-	for _, g := range c.s.State.Guilds {
-		ids = append(ids, g.ID)
-	}
-	return ids
+	return c.b.cachedGuildIDs()
 }

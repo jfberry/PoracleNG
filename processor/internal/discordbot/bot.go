@@ -145,7 +145,7 @@ func New(ctx context.Context, cfg Config) (*Bot, error) {
 			CachePath: slashCachePath(cfg.Cfg.BaseDir),
 			ForceSync: cfg.ForceSyncSlash,
 		})
-		b.slash.Attach(session, NewRolesClient(session), &b.BotDeps, b.Registry, b.Translations, b.Cfg)
+		b.slash.Attach(session, b.newRolesClient(session), &b.BotDeps, b.Registry, b.Translations, b.Cfg)
 	} else {
 		log.Info("slash: dispatcher disabled ([discord.slash_commands] enabled=false)")
 	}
@@ -155,15 +155,15 @@ func New(ctx context.Context, cfg Config) (*Bot, error) {
 		return nil, err
 	}
 
-	log.Infof("Discord bot connected as %s", session.State.User.Username)
+	log.Infof("Discord bot connected as %s", b.botUserName())
 
 	// Slash sync: now that the gateway is open we have an appID. The push
 	// runs unconditionally — SyncCommands is idempotent via a fingerprint
 	// cache, so a no-op startup costs only a cache read and a log line.
 	// To turn slash off entirely set [discord.slash_commands] enabled=false
 	// (above gates the dispatcher itself out).
-	if b.slash != nil && session.State != nil && session.State.User != nil {
-		b.slash.SetAppID(session.State.User.ID)
+	if appID := b.botUserID(); b.slash != nil && appID != "" {
+		b.slash.SetAppID(appID)
 		// Clear-purge flags run BEFORE the normal sync so the cache stays
 		// consistent: ClearGlobalSlash + the current sync (presumably
 		// guild-mode) leaves Discord with no global commands and a fresh
@@ -208,37 +208,29 @@ func New(ctx context.Context, cfg Config) (*Bot, error) {
 // logGuildPresence logs which guilds the bot is in and validates
 // configured Discord IDs (channels, roles, etc.) at startup.
 func (b *Bot) logGuildPresence() {
-	if b.session.State == nil {
-		return
-	}
-
 	// Build lookup maps from all guilds
 	presentGuilds := make(map[string]string) // id → name
 	allRoles := make(map[string]string)      // id → name
 	allChannels := make(map[string]string)   // id → name
 	allCategories := make(map[string]string) // id → name
 
-	for _, g := range b.session.State.Guilds {
-		// State guilds may have empty names at startup — fetch via REST
-		guildName := g.Name
-		if guildName == "" {
-			if full, err := b.session.Guild(g.ID); err == nil {
-				guildName = full.Name
-			} else {
-				guildName = g.ID
-			}
+	for _, gID := range b.cachedGuildIDs() {
+		// The cache may hold no guild names at startup — fetch via REST
+		guildName := gID
+		if full, err := b.session.Guild(gID); err == nil {
+			guildName = full.Name
 		}
-		presentGuilds[g.ID] = guildName
+		presentGuilds[gID] = guildName
 
 		// Fetch roles for this guild
-		if roles, err := b.session.GuildRoles(g.ID); err == nil {
+		if roles, err := b.session.GuildRoles(gID); err == nil {
 			for _, r := range roles {
 				allRoles[r.ID] = r.Name + " (guild:" + guildName + ")"
 			}
 		}
 
 		// Fetch channels for this guild
-		if channels, err := b.session.GuildChannels(g.ID); err == nil {
+		if channels, err := b.session.GuildChannels(gID); err == nil {
 			for _, ch := range channels {
 				if ch.Type == discordgo.ChannelTypeGuildCategory {
 					allCategories[ch.ID] = ch.Name + " (guild:" + guildName + ")"
@@ -487,11 +479,11 @@ func (b *Bot) onMessageCreate(s *discordgo.Session, m *discordgo.MessageCreate) 
 	// discordgo still dispatches an event it failed to decode, so the
 	// message can arrive empty (e.g. a component type it doesn't know).
 	if m == nil || m.Message == nil || m.Author == nil ||
-		s == nil || s.State == nil || s.State.User == nil {
+		s == nil || b.botUserID() == "" {
 		return
 	}
 	// Ignore own messages
-	if m.Author.ID == s.State.User.ID {
+	if m.Author.ID == b.botUserID() {
 		return
 	}
 	// Ignore other bots (unless admin)
@@ -562,8 +554,8 @@ func (b *Bot) onMessageCreate(s *discordgo.Session, m *discordgo.MessageCreate) 
 		if guildID != "" {
 			// Channel context — use the message's current guild.
 			// Gateway state cache first, REST fallback.
-			if member, err := s.State.Member(guildID, m.Author.ID); err == nil && member != nil {
-				userRoles = discordroles.MemberRoleIDs(guildID, member.Roles)
+			if cached, ok := b.cachedMember(guildID, m.Author.ID); ok {
+				userRoles = discordroles.MemberRoleIDs(guildID, cached)
 			} else if member, err := s.GuildMember(guildID, m.Author.ID); err == nil && member != nil {
 				userRoles = discordroles.MemberRoleIDs(guildID, member.Roles)
 			}
@@ -574,7 +566,7 @@ func (b *Bot) onMessageCreate(s *discordgo.Session, m *discordgo.MessageCreate) 
 			// PoracleJS's getUserRoles DM branch; without this,
 			// role-gated command_security silently blocks DM users who
 			// have the right role but trigger the command from DM.
-			if roleIDs, err := discordroles.GetUserRoleIDs(NewRolesClient(s), b.Cfg.Discord.Guilds, m.Author.ID); err == nil {
+			if roleIDs, err := discordroles.GetUserRoleIDs(b.newRolesClient(s), b.Cfg.Discord.Guilds, m.Author.ID); err == nil {
 				userRoles = roleIDs
 			}
 		}
@@ -691,7 +683,7 @@ func (b *Bot) onMessageCreate(s *discordgo.Session, m *discordgo.MessageCreate) 
 		roles := fetchRoles()
 		ctx.UserRoles = roles
 		ctx.Permissions.ChannelTracking = bot.CalculateChannelPermissions(
-			b.Cfg, m.Author.ID, roles, channelID, guildID, channelAncestors(s, channelID)...)
+			b.Cfg, m.Author.ID, roles, channelID, guildID, channelAncestors(b, channelID)...)
 		ctx.Permissions.UserTracking = bot.CanTrackUsers(b.Cfg, "discord", m.Author.ID, roles)
 
 		// Set language hint from available_languages (e.g. !dasporacle → "de")

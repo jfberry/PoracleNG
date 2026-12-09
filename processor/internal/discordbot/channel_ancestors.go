@@ -11,13 +11,17 @@ type channelLookup interface {
 	apiChannel(id string) (*discordgo.Channel, error)
 }
 
-type sessionChannels struct{ s *discordgo.Session }
+type sessionChannels struct {
+	b *Bot
+	s *discordgo.Session
+}
 
 func (c sessionChannels) stateChannel(id string) (*discordgo.Channel, error) {
-	if c.s.State == nil {
+	ch, ok := c.b.cachedChannel(id)
+	if !ok {
 		return nil, discordgo.ErrStateNotFound
 	}
-	return c.s.State.Channel(id)
+	return &discordgo.Channel{ID: ch.ID, ParentID: ch.ParentID}, nil
 }
 
 func (c sessionChannels) apiChannel(id string) (*discordgo.Channel, error) {
@@ -29,11 +33,11 @@ func (c sessionChannels) apiChannel(id string) (*discordgo.Channel, error) {
 // parent channel and that channel's category. PoracleJS matched the
 // category (channel.parentId); NG passed nothing, so category-keyed
 // delegation never granted access (#286).
-func channelAncestors(s *discordgo.Session, channelID string) []string {
-	if s == nil {
+func channelAncestors(b *Bot, channelID string) []string {
+	if b == nil || b.session == nil {
 		return nil
 	}
-	return ancestorsVia(sessionChannels{s}, channelID)
+	return ancestorsVia(sessionChannels{b: b, s: b.session}, channelID)
 }
 
 func ancestorsVia(l channelLookup, channelID string) []string {
