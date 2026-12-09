@@ -227,8 +227,8 @@ func (b *Bot) onReady(e *events.Ready) {
 	})
 }
 
-// awaitReady waits for onReady, ctx's end, or timeout. It returns false
-// (after a warning) when READY hasn't been seen.
+// awaitReady waits for onReady, ctx's end, or timeout. It returns false when
+// READY hasn't been seen, with a warning only on the timeout.
 func (b *Bot) awaitReady(ctx context.Context, timeout time.Duration) bool {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -236,6 +236,8 @@ func (b *Bot) awaitReady(ctx context.Context, timeout time.Duration) bool {
 	case <-b.readyCh:
 		return true
 	case <-ctx.Done():
+		// Shutting down during startup: nothing to warn about.
+		return false
 	case <-timer.C:
 	}
 	log.Warnf("Discord bot: READY not received within %s of connecting; continuing without the bot identity and guild list", timeout)

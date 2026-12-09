@@ -61,11 +61,14 @@ func (b *Bot) cachedGuildIDs() []string {
 			ids = append(ids, id)
 		}
 	}
-	for g := range c.Guilds() {
-		add(disgoutil.IDString(g.ID))
-	}
+	// Unready first: disgo adds a guild to the cache before it clears the
+	// guild's unready flag, so a guild mid-transition is in at least one of
+	// the two reads in this order (and in neither in the other).
 	for _, id := range c.UnreadyGuildIDs() {
 		add(disgoutil.IDString(id))
+	}
+	for g := range c.Guilds() {
+		add(disgoutil.IDString(g.ID))
 	}
 	return ids
 }
