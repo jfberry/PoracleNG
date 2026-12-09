@@ -1041,6 +1041,9 @@ func TestChoicesToDiscordgo(t *testing.T) {
 	if got := choicesToDiscordgo(nil); got != nil {
 		t.Errorf("nil in: got %v, want nil", got)
 	}
+	if got := choicesToDiscordgo([]autocomplete.Choice{}); got == nil || len(got) != 0 {
+		t.Errorf("empty in: got %#v, want non-nil empty slice", got)
+	}
 	got := choicesToDiscordgo([]autocomplete.Choice{{Label: "Pikachu", Value: "pikachu"}})
 	if len(got) != 1 || got[0].Name != "Pikachu" || got[0].Value != "pikachu" {
 		t.Errorf("got %+v", got)

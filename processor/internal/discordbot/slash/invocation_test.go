@@ -71,6 +71,22 @@ func TestFromDiscordgo_FocusedNonStringKeepsText(t *testing.T) {
 	}
 }
 
+func TestFromDiscordgo_FocusedInSub(t *testing.T) {
+	inv := invocationFromDiscordgo(discordgo.ApplicationCommandInteractionData{
+		Name: "untrack",
+		Options: []*dgOpt{{
+			Name: "raid",
+			Type: discordgo.ApplicationCommandOptionSubCommand,
+			Options: []*dgOpt{
+				{Name: "tracking", Type: discordgo.ApplicationCommandOptionString, Focused: true, Value: "12"},
+			},
+		}},
+	})
+	if inv.Sub != "raid" || inv.Focused != "tracking" || inv.Options["tracking"].Str != "12" {
+		t.Errorf("got %+v", inv)
+	}
+}
+
 func TestFormatInvocation_Deterministic(t *testing.T) {
 	inv := slashopt.Invocation{
 		Command: "track",

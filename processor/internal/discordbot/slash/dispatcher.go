@@ -313,7 +313,7 @@ func (d *Dispatcher) HandleAutocomplete(s *discordgo.Session, ic *discordgo.Inte
 
 // routeAutocomplete dispatches by (command, option) tuple. The plan's
 // tracking option lives under an /untrack sub-command whose name IS the
-// tracking subtype, so we walk the option tree to find it.
+// tracking subtype; the converter surfaces it as inv.Sub.
 func (d *Dispatcher) routeAutocomplete(inv slashopt.Invocation, userID, userLang string) []autocomplete.Choice {
 	cmd, opt := inv.Command, inv.Focused
 	focused := inv.Options[inv.Focused].Str
