@@ -1,6 +1,8 @@
 package discordbot
 
 import (
+	"github.com/bwmarrin/discordgo"
+
 	"github.com/pokemon/poracleng/processor/internal/discordroles"
 )
 
@@ -72,5 +74,14 @@ func (b *Bot) cachedChannel(id string) (discordroles.Channel, bool) {
 	if err != nil || ch == nil {
 		return discordroles.Channel{}, false
 	}
-	return *toChannel(ch), true
+	return gatewayChannel(ch), true
+}
+
+// gatewayChannel converts a discordgo cache channel; it goes away when the
+// cache moves to disgo.
+func gatewayChannel(ch *discordgo.Channel) discordroles.Channel {
+	return discordroles.Channel{
+		ID: ch.ID, Name: ch.Name, GuildID: ch.GuildID, ParentID: ch.ParentID,
+		Type: discordroles.ChannelType(ch.Type),
+	}
 }

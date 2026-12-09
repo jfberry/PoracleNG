@@ -154,7 +154,7 @@ func New(ctx context.Context, cfg Config) (*Bot, error) {
 			CachePath: slashCachePath(cfg.Cfg.BaseDir),
 			ForceSync: cfg.ForceSyncSlash,
 		})
-		b.slash.Attach(session, b.newRolesClient(session), &b.BotDeps, b.Registry, b.Translations, b.Cfg)
+		b.slash.Attach(session, b.newRolesClient(), &b.BotDeps, b.Registry, b.Translations, b.Cfg)
 	} else {
 		log.Info("slash: dispatcher disabled ([discord.slash_commands] enabled=false)")
 	}
@@ -580,7 +580,7 @@ func (b *Bot) onMessageCreate(s *discordgo.Session, m *discordgo.MessageCreate) 
 			// PoracleJS's getUserRoles DM branch; without this,
 			// role-gated command_security silently blocks DM users who
 			// have the right role but trigger the command from DM.
-			if roleIDs, err := discordroles.GetUserRoleIDs(b.newRolesClient(s), b.Cfg.Discord.Guilds, m.Author.ID); err == nil {
+			if roleIDs, err := discordroles.GetUserRoleIDs(b.newRolesClient(), b.Cfg.Discord.Guilds, m.Author.ID); err == nil {
 				userRoles = roleIDs
 			}
 		}
