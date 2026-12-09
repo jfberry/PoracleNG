@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
-
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/gamedata"
 )
@@ -29,7 +27,7 @@ import (
 // English); Value is the costume ID as a string, matching
 // ArgMatcher.ResolveCostume's numeric fast-path so no name-translation
 // round-trip is needed when the token flows back through the text parser.
-func Costume(ctx context.Context, deps *bot.BotDeps, focused, userLang string) []*discordgo.ApplicationCommandOptionChoice {
+func Costume(ctx context.Context, deps *bot.BotDeps, focused, userLang string) []Choice {
 	if deps == nil || deps.GameData == nil || deps.Translations == nil {
 		return nil
 	}
@@ -67,9 +65,9 @@ func Costume(ctx context.Context, deps *bot.BotDeps, focused, userLang string) [
 		out = out[:25]
 	}
 
-	choices := make([]*discordgo.ApplicationCommandOptionChoice, len(out))
+	choices := make([]Choice, len(out))
 	for i, c := range out {
-		choices[i] = &discordgo.ApplicationCommandOptionChoice{Name: c.label, Value: c.value}
+		choices[i] = Choice{Label: c.label, Value: c.value}
 	}
 	return choices
 }

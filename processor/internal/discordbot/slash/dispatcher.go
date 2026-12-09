@@ -13,6 +13,7 @@ import (
 	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/autocomplete"
 	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/autocomplete/listers"
 	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/mappers"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 	"github.com/pokemon/poracleng/processor/internal/discordroles"
 	"github.com/pokemon/poracleng/processor/internal/i18n"
 	"github.com/pokemon/poracleng/processor/internal/store"
@@ -220,7 +221,8 @@ func (d *Dispatcher) HandleCommand(s *discordgo.Session, ic *discordgo.Interacti
 		d.respondError(s, ic, "🛑 Command not implemented.")
 		return
 	}
-	tokens, err = mapperFn(invocationFromDiscordgo(ic.ApplicationCommandData()))
+	inv := invocationFromDiscordgo(ic.ApplicationCommandData())
+	tokens, err = mapperFn(inv)
 	if err != nil {
 		d.respondError(s, ic, formatMapperError(err, ctx.Language, d.bundle))
 		return
@@ -232,7 +234,7 @@ func (d *Dispatcher) HandleCommand(s *discordgo.Session, ic *discordgo.Interacti
 	// id:N"). The mapper emits the right token grammar for each branch.
 	runKey := cmdKey
 	if canon == "untrack" {
-		if sub := subCommandName(ic); sub != "" && sub != "pokemon" {
+		if sub := inv.Sub; sub != "" && sub != "pokemon" {
 			runKey = "cmd." + sub
 		}
 	}
@@ -274,15 +276,11 @@ func (d *Dispatcher) HandleAutocomplete(s *discordgo.Session, ic *discordgo.Inte
 		return
 	}
 
-	data := ic.ApplicationCommandData()
-	focused := focusedOption(data.Options)
-	if focused == nil {
+	inv := invocationFromDiscordgo(ic.ApplicationCommandData())
+	if inv.Focused == "" {
 		return
 	}
-
-	cmdName := data.Name
-	optName := focused.Name
-	focusedValue := focusedStringValue(focused)
+	cmdName := inv.Command
 
 	// Resolve user language for localized labels. Autocomplete only needs
 	// language + the "registered?" bit, so the lightweight GetLite is enough
@@ -309,14 +307,16 @@ func (d *Dispatcher) HandleAutocomplete(s *discordgo.Session, ic *discordgo.Inte
 		return
 	}
 
-	choices := d.routeAutocomplete(cmdName, optName, focusedValue, userLang, ic)
-	respondAutocomplete(s, ic, choices)
+	choices := d.routeAutocomplete(inv, userID, userLang)
+	respondAutocomplete(s, ic, choicesToDiscordgo(choices))
 }
 
 // routeAutocomplete dispatches by (command, option) tuple. The plan's
 // tracking option lives under an /untrack sub-command whose name IS the
 // tracking subtype, so we walk the option tree to find it.
-func (d *Dispatcher) routeAutocomplete(cmd, opt, focused, userLang string, ic *discordgo.InteractionCreate) []*discordgo.ApplicationCommandOptionChoice {
+func (d *Dispatcher) routeAutocomplete(inv slashopt.Invocation, userID, userLang string) []autocomplete.Choice {
+	cmd, opt := inv.Command, inv.Focused
+	focused := inv.Options[inv.Focused].Str
 	switch {
 	// /maxbattle pokemon — empty focused boosts currently-active max
 	// battle bosses (recorded by the maxbattle webhook handler).
@@ -352,7 +352,7 @@ func (d *Dispatcher) routeAutocomplete(cmd, opt, focused, userLang string, ic *d
 	case opt == "costume" && cmd == "raid":
 		base := autocomplete.Costume(context.Background(), d.deps, focused, userLang)
 		if focused == "" && d.deps != nil && d.deps.RecentActivity != nil {
-			if pid := autocomplete.ResolvePokemonID(d.deps, siblingOptionString(ic, "boss")); pid > 0 {
+			if pid := autocomplete.ResolvePokemonID(d.deps, inv.String("boss")); pid > 0 {
 				base = autocomplete.PrependRecentCostumes(base, d.deps, d.deps.RecentActivity.RecentRaidCostumes(pid), userLang)
 			}
 		}
@@ -363,9 +363,9 @@ func (d *Dispatcher) routeAutocomplete(cmd, opt, focused, userLang string, ic *d
 	// top via the raid-specific RecentRaidForms bucket (not the spawn
 	// RecentForms bucket).
 	case opt == "form" && cmd == "raid":
-		base := autocomplete.Form(context.Background(), d.deps, siblingOptionString(ic, "boss"), focused, userLang)
+		base := autocomplete.Form(context.Background(), d.deps, inv.String("boss"), focused, userLang)
 		if focused == "" && d.deps != nil && d.deps.RecentActivity != nil {
-			if pid := autocomplete.ResolvePokemonID(d.deps, siblingOptionString(ic, "boss")); pid > 0 {
+			if pid := autocomplete.ResolvePokemonID(d.deps, inv.String("boss")); pid > 0 {
 				base = autocomplete.PrependRecentForms(base, d.deps, d.deps.RecentActivity.RecentRaidForms(pid), userLang)
 			}
 		}
@@ -376,34 +376,34 @@ func (d *Dispatcher) routeAutocomplete(cmd, opt, focused, userLang string, ic *d
 	// always declared Autocomplete:true, but without a route here Discord
 	// got an empty response and showed "no options" forever.
 	case opt == "topic" && cmd == "help":
-		return autocomplete.HelpTopic(d.deps, focused, "discord", d.isAdmin(interactionUserID(ic)))
+		return autocomplete.HelpTopic(d.deps, focused, "discord", d.isAdmin(userID))
 	case opt == "tracking" && cmd == "untrack":
-		subtype := subCommandName(ic)
-		return d.userstateAutocomplete(ic, "tracking", subtype, focused)
+		subtype := inv.Sub
+		return d.userstateAutocomplete(userID, "tracking", subtype, focused)
 	// /area add offers what the user could still add (available minus
 	// already-selected); /area remove offers what they currently have.
 	// Both options hold a comma-separated list, so picks compose.
 	case opt == "area" && cmd == "area":
 		lister := "areas"
-		if subCommandName(ic) == "add" {
+		if inv.Sub == "add" {
 			lister = "areas_addable"
 		}
-		return d.userstateAutocompleteMulti(ic, lister, focused)
+		return d.userstateAutocompleteMulti(userID, lister, focused)
 	case opt == "area":
-		return d.userstateAutocomplete(ic, "areas", "", focused)
+		return d.userstateAutocomplete(userID, "areas", "", focused)
 	case opt == "name" && cmd == "profile":
-		return d.userstateAutocomplete(ic, "profiles", "", focused)
+		return d.userstateAutocomplete(userID, "profiles", "", focused)
 	// /profile copyto target — pick another profile of the same user.
 	// Reuses the same profiles lister as `name`; the sub-command name
 	// (copyto) selects the option name (profile), not a different list,
 	// and is passed as the subtype so the lister omits the current profile.
 	case opt == "profile" && cmd == "profile":
-		return d.userstateAutocomplete(ic, "profiles", subCommandName(ic), focused)
+		return d.userstateAutocomplete(userID, "profiles", inv.Sub, focused)
 	// /location show name and /location remove name — autocomplete from
 	// the user's saved named locations. Both sub-commands use the same
 	// option name ("name"), so a single (opt, cmd) pair covers both.
 	case opt == "name" && cmd == "location":
-		return d.userstateAutocomplete(ic, "locations", "", focused)
+		return d.userstateAutocomplete(userID, "locations", "", focused)
 	// /quest reward-type options. Item is its own translated lookup;
 	// candy and mega_energy are pokemon-keyed (the reward IS for a
 	// specific species), so they reuse the pokemon autocomplete.
@@ -446,7 +446,7 @@ func (d *Dispatcher) routeAutocomplete(cmd, opt, focused, userLang string, ic *d
 	// forms recently seen on that pokemon (RecentActivity.RecentForms) to
 	// the top of the list.
 	case opt == "form" && cmd == "track":
-		pokemonValue := siblingOptionString(ic, "pokemon")
+		pokemonValue := inv.String("pokemon")
 		base := autocomplete.Form(context.Background(), d.deps, pokemonValue, focused, userLang)
 		if focused == "" && d.deps != nil && d.deps.RecentActivity != nil {
 			if pid := autocomplete.ResolvePokemonID(d.deps, pokemonValue); pid > 0 {
@@ -461,7 +461,7 @@ func (d *Dispatcher) routeAutocomplete(cmd, opt, focused, userLang string, ic *d
 	case opt == "costume" && cmd == "track":
 		base := autocomplete.Costume(context.Background(), d.deps, focused, userLang)
 		if focused == "" && d.deps != nil && d.deps.RecentActivity != nil {
-			if pid := autocomplete.ResolvePokemonID(d.deps, siblingOptionString(ic, "pokemon")); pid > 0 {
+			if pid := autocomplete.ResolvePokemonID(d.deps, inv.String("pokemon")); pid > 0 {
 				base = autocomplete.PrependRecentCostumes(base, d.deps, d.deps.RecentActivity.RecentCostumes(pid), userLang)
 			}
 		}
@@ -470,14 +470,14 @@ func (d *Dispatcher) routeAutocomplete(cmd, opt, focused, userLang string, ic *d
 	// Used by the `location` option on all 10 tracker commands so a user can
 	// pick a saved location by name rather than typing coordinates.
 	case opt == "location" && isTrackerCommand(cmd):
-		return d.userstateAutocomplete(ic, "locations", "", focused)
+		return d.userstateAutocomplete(userID, "locations", "", focused)
 	// Tracker areas: autocomplete from every area available to the user,
 	// not just the ones they have selected — `areas:` overrides the rule's
 	// areas outright, and parseOverride validates it against the available
 	// set. The option holds a comma-separated list, so the multi variant
 	// composes each pick onto what the user has already typed.
 	case opt == "areas" && isTrackerCommand(cmd):
-		return d.userstateAutocompleteMulti(ic, "areas_available", focused)
+		return d.userstateAutocompleteMulti(userID, "areas_available", focused)
 	}
 	return nil
 }
@@ -494,33 +494,12 @@ func isTrackerCommand(cmd string) bool {
 	return false
 }
 
-// siblingOptionString returns the StringValue of the given top-level
-// option name on the interaction's command data, or "" if the option is
-// absent or not string-typed. Cascading autocompletes (e.g. /track form
-// reading the chosen pokemon) use this to read peers without rebuilding
-// the parser.
-func siblingOptionString(ic *discordgo.InteractionCreate, name string) string {
-	if ic == nil {
-		return ""
-	}
-	for _, o := range ic.ApplicationCommandData().Options {
-		if o == nil || o.Name != name {
-			continue
-		}
-		if o.Type != discordgo.ApplicationCommandOptionString {
-			return ""
-		}
-		return o.StringValue()
-	}
-	return ""
-}
-
 // userstateAutocomplete looks up a lister by name and runs it with the
 // invoking user's ID. Returns nil when the registry has no such lister or
 // the lister errors — autocomplete shouldn't surface infrastructure errors
 // to the end user, so we degrade silently to "no suggestions".
-func (d *Dispatcher) userstateAutocomplete(ic *discordgo.InteractionCreate, listerName, subtype, focused string) []*discordgo.ApplicationCommandOptionChoice {
-	out, ok := d.listerChoices(ic, listerName, subtype, focused)
+func (d *Dispatcher) userstateAutocomplete(userID, listerName, subtype, focused string) []autocomplete.Choice {
+	out, ok := d.listerChoices(userID, listerName, subtype, focused)
 	if !ok {
 		return nil
 	}
@@ -534,9 +513,9 @@ func (d *Dispatcher) userstateAutocomplete(ic *discordgo.InteractionCreate, list
 //
 // The lister sees only the segment being typed, not the whole field, so
 // any lister that filters on hint.Focused behaves the same either way.
-func (d *Dispatcher) userstateAutocompleteMulti(ic *discordgo.InteractionCreate, listerName, focused string) []*discordgo.ApplicationCommandOptionChoice {
+func (d *Dispatcher) userstateAutocompleteMulti(userID, listerName, focused string) []autocomplete.Choice {
 	_, typing := autocomplete.SplitLastSegment(focused)
-	out, ok := d.listerChoices(ic, listerName, "", typing)
+	out, ok := d.listerChoices(userID, listerName, "", typing)
 	if !ok {
 		return nil
 	}
@@ -547,7 +526,7 @@ func (d *Dispatcher) userstateAutocompleteMulti(ic *discordgo.InteractionCreate,
 // user. ok is false when the registry has no such lister or the lister
 // errored — autocomplete shouldn't surface infrastructure errors to the
 // end user, so callers degrade silently to "no suggestions".
-func (d *Dispatcher) listerChoices(ic *discordgo.InteractionCreate, listerName, subtype, focused string) ([]autocomplete.Choice, bool) {
+func (d *Dispatcher) listerChoices(userID, listerName, subtype, focused string) ([]autocomplete.Choice, bool) {
 	if d.autocompleteRegistry == nil {
 		return nil, false
 	}
@@ -555,7 +534,6 @@ func (d *Dispatcher) listerChoices(ic *discordgo.InteractionCreate, listerName, 
 	if lister == nil {
 		return nil, false
 	}
-	userID := interactionUserID(ic)
 	out, err := lister(context.Background(), d.deps, userID, autocomplete.UserStateHint{
 		Subtype: subtype,
 		Focused: focused,
@@ -565,70 +543,6 @@ func (d *Dispatcher) listerChoices(ic *discordgo.InteractionCreate, listerName, 
 		return nil, false
 	}
 	return out, true
-}
-
-// focusedOption returns the option flagged Focused=true. Walks into
-// sub-command options because Discord nests an autocomplete option inside
-// the chosen sub-command (e.g. /untrack raid <tracking> → top-level
-// option "raid" has Focused=false; its Options child "tracking" has
-// Focused=true).
-func focusedOption(opts []*discordgo.ApplicationCommandInteractionDataOption) *discordgo.ApplicationCommandInteractionDataOption {
-	for _, o := range opts {
-		if o == nil {
-			continue
-		}
-		if o.Focused {
-			return o
-		}
-		if len(o.Options) > 0 {
-			if sub := focusedOption(o.Options); sub != nil {
-				return sub
-			}
-		}
-	}
-	return nil
-}
-
-// focusedStringValue extracts the focused option's typed value as a string.
-// discordgo's StringValue panics when the option type isn't String, so we
-// guard against that path — autocomplete focused options are nearly always
-// strings, but a defensive read avoids tripping over a misregistered option.
-func focusedStringValue(opt *discordgo.ApplicationCommandInteractionDataOption) string {
-	if opt == nil {
-		return ""
-	}
-	if opt.Type != discordgo.ApplicationCommandOptionString {
-		if s, ok := opt.Value.(string); ok {
-			return s
-		}
-		return ""
-	}
-	if s, ok := opt.Value.(string); ok {
-		return s
-	}
-	return ""
-}
-
-// subCommandName walks the top-level interaction options and returns the
-// chosen sub-command's name, or "" when the command has no sub-command
-// layer (callers treat that as "no hint"). For /untrack the sub-command
-// name IS the tracking subtype ("raid", "egg", ...); for /area it is the
-// verb ("add", "remove", ...). Discord sends the canonical (default) name
-// here even when the user sees a localized one, so callers can compare
-// against the English names used in the definitions.
-func subCommandName(ic *discordgo.InteractionCreate) string {
-	if ic == nil || ic.Interaction == nil {
-		return ""
-	}
-	for _, o := range ic.ApplicationCommandData().Options {
-		if o == nil {
-			continue
-		}
-		if o.Type == discordgo.ApplicationCommandOptionSubCommand {
-			return o.Name
-		}
-	}
-	return ""
 }
 
 // dtsTypeFor maps a slash command name to the DTS template type used by

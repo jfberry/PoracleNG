@@ -2,8 +2,6 @@ package autocomplete
 
 import (
 	"strings"
-
-	"github.com/bwmarrin/discordgo"
 )
 
 // ivSuggestions are the canned IV-range hints offered by IVRange when the
@@ -16,12 +14,12 @@ var ivSuggestions = []string{"100", "95", "0-0"}
 // commit to it directly; the canned suggestions follow, filtered to
 // prefix matches. When focused is empty, all canned suggestions are
 // returned in their natural order.
-func IVRange(focused string) []*discordgo.ApplicationCommandOptionChoice {
+func IVRange(focused string) []Choice {
 	focused = strings.TrimSpace(focused)
-	out := make([]*discordgo.ApplicationCommandOptionChoice, 0, 25)
+	out := make([]Choice, 0, 25)
 	seen := map[string]bool{}
 	if focused != "" {
-		out = append(out, &discordgo.ApplicationCommandOptionChoice{Name: focused, Value: focused})
+		out = append(out, Choice{Label: focused, Value: focused})
 		seen[focused] = true
 	}
 	for _, s := range ivSuggestions {
@@ -31,7 +29,7 @@ func IVRange(focused string) []*discordgo.ApplicationCommandOptionChoice {
 		if focused != "" && !strings.HasPrefix(s, focused) {
 			continue
 		}
-		out = append(out, &discordgo.ApplicationCommandOptionChoice{Name: s, Value: s})
+		out = append(out, Choice{Label: s, Value: s})
 		if len(out) == 25 {
 			break
 		}

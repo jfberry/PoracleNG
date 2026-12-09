@@ -6,8 +6,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
-
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/dts"
 )
@@ -41,10 +39,10 @@ func helpTopicDeps(t *testing.T) *bot.BotDeps {
 	return &bot.BotDeps{DTS: ts}
 }
 
-func values(choices []*discordgo.ApplicationCommandOptionChoice) []string {
+func values(choices []Choice) []string {
 	out := make([]string, 0, len(choices))
 	for _, c := range choices {
-		out = append(out, c.Value.(string))
+		out = append(out, c.Value)
 	}
 	return out
 }

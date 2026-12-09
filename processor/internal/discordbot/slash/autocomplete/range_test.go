@@ -8,7 +8,7 @@ func TestIVRange_EmptyReturnsAllSuggestions(t *testing.T) {
 		t.Fatalf("got %d, want %d", len(out), len(ivSuggestions))
 	}
 	for i, s := range ivSuggestions {
-		if out[i].Name != s || out[i].Value != s {
+		if out[i].Label != s || out[i].Value != s {
 			t.Errorf("entry %d: got %+v, want %q", i, out[i], s)
 		}
 	}
@@ -19,7 +19,7 @@ func TestIVRange_EchoesUserInputFirst(t *testing.T) {
 	if len(out) == 0 {
 		t.Fatalf("expected at least 1 choice")
 	}
-	if out[0].Name != "87" || out[0].Value != "87" {
+	if out[0].Label != "87" || out[0].Value != "87" {
 		t.Errorf("first choice = %+v, want literal echo '87'", out[0])
 	}
 }
@@ -28,7 +28,7 @@ func TestIVRange_PrefixFilter(t *testing.T) {
 	out := IVRange("9")
 	found := false
 	for _, c := range out {
-		if c.Name == "95" {
+		if c.Label == "95" {
 			found = true
 			break
 		}
@@ -38,7 +38,7 @@ func TestIVRange_PrefixFilter(t *testing.T) {
 	}
 	// '100' should NOT appear when focused='9' since it doesn't start with '9'.
 	for _, c := range out {
-		if c.Name == "100" {
+		if c.Label == "100" {
 			t.Errorf("'100' should not appear for focused '9': %+v", out)
 		}
 	}
@@ -49,7 +49,7 @@ func TestIVRange_DedupesUserInputAgainstSuggestion(t *testing.T) {
 	out := IVRange("100")
 	count := 0
 	for _, c := range out {
-		if c.Name == "100" {
+		if c.Label == "100" {
 			count++
 		}
 	}

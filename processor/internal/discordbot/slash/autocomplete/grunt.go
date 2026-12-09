@@ -6,8 +6,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
-
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/gamedata"
 )
@@ -25,7 +23,7 @@ import (
 // Value is always the lowercased English canonical name the text bot's
 // matchInvasionType resolver compares against — see
 // internal/bot/commands/invasion.go::validTypes.
-func Grunt(ctx context.Context, deps *bot.BotDeps, focused, userLang string) []*discordgo.ApplicationCommandOptionChoice {
+func Grunt(ctx context.Context, deps *bot.BotDeps, focused, userLang string) []Choice {
 	if deps == nil || deps.GameData == nil {
 		return nil
 	}
@@ -110,9 +108,9 @@ func Grunt(ctx context.Context, deps *bot.BotDeps, focused, userLang string) []*
 	if len(entries) > 25 {
 		entries = entries[:25]
 	}
-	out := make([]*discordgo.ApplicationCommandOptionChoice, len(entries))
+	out := make([]Choice, len(entries))
 	for i, e := range entries {
-		out[i] = &discordgo.ApplicationCommandOptionChoice{Name: e.label, Value: e.value}
+		out[i] = Choice{Label: e.label, Value: e.value}
 	}
 	return out
 }
@@ -122,7 +120,7 @@ func Grunt(ctx context.Context, deps *bot.BotDeps, focused, userLang string) []*
 // Showcase, Pokestop Spawn, …). Labels use display_type_N translations
 // when present; values are the canonical English name the text bot's
 // matchInvasionType resolves against.
-func IncidentType(ctx context.Context, deps *bot.BotDeps, focused, userLang string) []*discordgo.ApplicationCommandOptionChoice {
+func IncidentType(ctx context.Context, deps *bot.BotDeps, focused, userLang string) []Choice {
 	if deps == nil || deps.GameData == nil || deps.GameData.Util == nil {
 		return nil
 	}
@@ -163,9 +161,9 @@ func IncidentType(ctx context.Context, deps *bot.BotDeps, focused, userLang stri
 	if len(entries) > 25 {
 		entries = entries[:25]
 	}
-	out := make([]*discordgo.ApplicationCommandOptionChoice, len(entries))
+	out := make([]Choice, len(entries))
 	for i, e := range entries {
-		out[i] = &discordgo.ApplicationCommandOptionChoice{Name: e.label, Value: e.value}
+		out[i] = Choice{Label: e.label, Value: e.value}
 	}
 	return out
 }
