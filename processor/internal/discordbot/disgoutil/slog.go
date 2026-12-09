@@ -2,7 +2,10 @@ package disgoutil
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"regexp"
+	"strings"
 
 	log "github.com/sirupsen/logrus"
 )
@@ -11,7 +14,10 @@ import (
 // logger, mapping slog levels to the matching logrus levels. Records below
 // Info are dropped even when logrus is at debug: disgo's debug output
 // includes REST request and response bodies, which carry webhook tokens and
-// interaction-token URLs.
+// interaction-token URLs. At Info and above, webhook and interaction tokens
+// in string attributes (and errors) are redacted and "body" attributes are
+// dropped: disgo logs endpoint URLs at Warn on a 429 and the response body
+// at Error when it cannot decode one.
 func NewSlogLogger() *slog.Logger {
 	return slog.New(&logrusHandler{})
 }
@@ -40,7 +46,7 @@ func (h *logrusHandler) Handle(_ context.Context, r slog.Record) error {
 		addAttr(fields, h.prefix, a)
 		return true
 	})
-	log.WithFields(fields).Log(toLogrus(r.Level), r.Message)
+	log.WithFields(fields).Log(toLogrus(r.Level), RedactTokens(r.Message))
 	return nil
 }
 
@@ -57,10 +63,48 @@ func addAttr(fields log.Fields, prefix string, a slog.Attr) {
 		}
 		return
 	}
-	if a.Key == "" {
+	if a.Key == "" || a.Key == "body" {
+		// disgo logs raw request/response bodies under "body"; they can
+		// hold tokens, so they are never forwarded.
 		return
 	}
-	fields[prefix+a.Key] = v.Any()
+	fields[prefix+a.Key] = redactValue(v)
+}
+
+// tokenPath matches the token segment of the endpoints whose path carries a
+// secret: webhooks (/webhooks/{id}/{token}, interaction follow-ups included)
+// and interaction callbacks (/interactions/{id}/{token}).
+var tokenPath = regexp.MustCompile(`(/(?:webhooks|interactions)/[0-9]+/)[^/?#\s"']+`)
+
+// RedactTokens replaces the token segment of any webhook or interaction
+// endpoint path in s with <redacted>.
+func RedactTokens(s string) string {
+	if !strings.Contains(s, "/webhooks/") && !strings.Contains(s, "/interactions/") {
+		return s
+	}
+	return tokenPath.ReplaceAllString(s, "${1}<redacted>")
+}
+
+// redactValue returns v for logging with tokens redacted: strings directly,
+// and errors and Stringers through their text when it contains a token.
+func redactValue(v slog.Value) any {
+	if v.Kind() == slog.KindString {
+		return RedactTokens(v.String())
+	}
+	val := v.Any()
+	var text string
+	switch x := val.(type) {
+	case error:
+		text = x.Error()
+	case fmt.Stringer:
+		text = x.String()
+	default:
+		return val
+	}
+	if r := RedactTokens(text); r != text {
+		return r
+	}
+	return val
 }
 
 func (h *logrusHandler) WithAttrs(attrs []slog.Attr) slog.Handler {

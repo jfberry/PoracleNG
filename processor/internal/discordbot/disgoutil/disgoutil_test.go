@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/disgoorg/disgo/rest"
@@ -132,5 +133,55 @@ func TestSlogDropsDisgoDebug(t *testing.T) {
 	l.Info("inf")
 	if e := hook.AllEntries(); len(e) != 1 || e[0].Level != log.InfoLevel || e[0].Message != "inf" {
 		t.Fatalf("info record: %+v", e)
+	}
+}
+
+// Warn and Error records from disgo can carry interaction and webhook
+// endpoint URLs (a 429, an unmarshal failure). The bridge redacts the token
+// path segment in every string attribute and drops body attributes.
+func TestSlogRedactsTokens(t *testing.T) {
+	hook := test.NewGlobal()
+	defer hook.Reset()
+
+	l := NewSlogLogger()
+	l.Warn("rate limit exceeded",
+		slog.String("endpoint", "https://discord.com/api/v10/webhooks/1234/aW50ZXJhY3Rpb246c2VjcmV0/messages/@original"),
+		slog.Int("retry_after", 2))
+	l.Error("error unmarshalling response body",
+		slog.Any("err", errors.New("bad json")),
+		slog.String("endpoint", "https://discord.com/api/v10/interactions/5678/tok.en-SECRET_1/callback?with_response=true"),
+		slog.String("code", "200 OK"),
+		slog.String("body", `{"token":"secret"}`))
+	l.WithGroup("g").Error("nested", slog.Group("req", slog.String("url", "/webhooks/1/SECRET2"), slog.String("body", "x")))
+	l.With(slog.String("endpoint", "/interactions/9/SECRET3/callback")).Warn("with attrs")
+
+	e := hook.AllEntries()
+	if len(e) != 4 {
+		t.Fatalf("entries = %d", len(e))
+	}
+	for _, entry := range e {
+		for k, v := range entry.Data {
+			s := fmt.Sprint(v)
+			for _, secret := range []string{"aW50ZXJhY3Rpb246c2VjcmV0", "tok.en-SECRET_1", "SECRET2", "SECRET3", `"token"`} {
+				if strings.Contains(s, secret) {
+					t.Errorf("%q: field %s leaks %q: %s", entry.Message, k, secret, s)
+				}
+			}
+			if k == "body" || strings.HasSuffix(k, ".body") {
+				t.Errorf("%q: body field %s forwarded", entry.Message, k)
+			}
+		}
+	}
+	if got := e[0].Data["endpoint"]; got != "https://discord.com/api/v10/webhooks/1234/<redacted>/messages/@original" {
+		t.Errorf("webhook endpoint = %v", got)
+	}
+	if got := e[1].Data["endpoint"]; got != "https://discord.com/api/v10/interactions/5678/<redacted>/callback?with_response=true" {
+		t.Errorf("interaction endpoint = %v", got)
+	}
+	if e[0].Data["retry_after"] != int64(2) || e[1].Data["code"] != "200 OK" {
+		t.Errorf("other fields changed: %v / %v", e[0].Data, e[1].Data)
+	}
+	if got := e[2].Data["g.req.url"]; got != "/webhooks/1/<redacted>" {
+		t.Errorf("grouped url = %v", got)
 	}
 }
