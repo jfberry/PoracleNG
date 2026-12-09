@@ -71,8 +71,11 @@ the fork's `replace` line are gone.
 ## Constraints
 
 - **One cutover release** (decided). No config switch between libraries and no period running both
-  side by side. Phase 1 PRs ship on discordgo with no behaviour change. Phase 2 swaps the library in
-  one PR.
+  side by side.
+- **One branch, one PR** (decided). Phase 1 and Phase 2 are tasks on a single branch, each its own
+  commit(s), and each passing the full gate plus the stage checks below before the next task
+  starts. There are no separate discordgo PRs. develop moves fast, so the branch is rebased on
+  develop at each phase boundary and before the PR is opened.
 - Never run two gateway sessions on one token. Both would receive every event, so commands would
   run twice.
 - IDs stay strings everywhere outside the Discord-facing code: humans, `bot.CommandContext`,
@@ -121,7 +124,7 @@ the fork's `replace` line are gone.
 
 - **A. Prepare the code on discordgo, then port the core directly (chosen).** Phase 1 moves the
   code that doesn't really need a library behind small Poracle-owned types and interfaces. Phase 2
-  rewrites the rest of `internal/discordbot` against disgo in one PR. This gives most of B's safety
+  rewrites the rest of `internal/discordbot` against disgo. This gives most of B's safety
   at about C's cost, and the mapper/parity suite ends up checking the port instead of changing
   alongside it.
 - **B. A full Poracle Discord interface implemented on both libraries.** The easiest to test step
@@ -133,30 +136,42 @@ the fork's `replace` line are gone.
 
 Rollout (decided): one cutover release, with no side-by-side period and no opt-in config.
 
+**Poracle-owned slash command definitions (dropped).** An earlier draft also gave the definitions
+registered with Discord (commands, options, choices, localizations) our own types, with converters
+to each library. Dropped as an interface too far:
+- disgo models options as one struct per option type (`ApplicationCommandOptionString`,
+  `…Integer`, each with its own choice type), and discordgo uses one flat struct. Our own types
+  would be a third model plus two converters: approach B in miniature.
+- It doesn't save a re-registration. Changing the fingerprint input and porting directly both
+  re-register the commands once.
+- `definitions_test` / `localization_test` check the structure of the definitions and port just as
+  easily to disgo's types.
+
+`definitions.go` and `localization.go` therefore port directly in Phase 2.
+
 ## Design
 
-### Phase 1: seams on discordgo (several PRs, no behaviour change, each merges to develop)
+### Phase 1: seams on discordgo (tasks on the branch, no behaviour change)
 
-**1a. Slash option tree.**
-- New Poracle type in `slash`: e.g. `Option{Name string; Type OptionType; Value any; Focused bool;
-  Options []Option}`, plus helpers the mappers already need (string/int/bool getters).
-  `OptionType` mirrors Discord's numeric option types.
-- One converter from discordgo's interaction data into it, called in the dispatcher (for commands
-  and autocomplete).
-- Mappers, autocomplete routing helpers (`focusedOption`, `siblingOptionString`, …) and both
-  `internal/bot` parity tests switch to the Poracle type. After this, neither the mappers nor the
-  parity tests import discordgo.
+**1a. Slash interaction options, in a flat Poracle shape.**
+- New Poracle type in `slash`, shaped like disgo's interaction data rather than discordgo's
+  tree: e.g. `Invocation{Command, Group, Sub string; Options map[string]Value; Focused string}`.
+  `Value` carries the option type and the raw value, with the string/int/bool getters the mappers
+  already need.
+- Why this matters for testing: the mappers and the `internal/bot` parity tests (slash ↔ text
+  token parity) are the safety net for the port. They have to change anyway, because disgo gives
+  a flat subcommand plus option map while the mappers walk discordgo's nested tree today. Doing
+  that rewrite once, in Phase 1 on discordgo, means:
+  - the token output can be checked unchanged against the current library;
+  - Phase 2 doesn't touch the net that is meant to catch its mistakes.
+- The discordgo converter flattens the tree, in the dispatcher, for both commands and
+  autocomplete. The Phase 2 disgo converter is a near-direct copy of disgo's own fields.
+- The mappers, the autocomplete routing helpers (`focusedOption`, `siblingOptionString`,
+  `subCommandName`, …) and both `internal/bot` parity tests switch to the Poracle type. After this,
+  none of them import discordgo.
+- Converter tests cover nested groups/subcommands, the focused option, and each option type.
 
-**1b. Slash command definitions.**
-- Poracle-owned definition types for commands, options and choices, with localizations keyed by
-  Discord locale code strings (`"de"`, `"es-ES"`, …), built by `definitions.go` / `localization.go`.
-- One converter to `*discordgo.ApplicationCommand` at registration.
-- `Fingerprint` hashes the Poracle definitions instead of discordgo's JSON, so the hash doesn't
-  depend on the library from here on. This changes the fingerprint once, so the release with 1b
-  re-registers commands once per scope (a harmless bulk overwrite). Phase 2 then causes no further
-  re-registration.
-
-**1c. Discord access outside `internal/discordbot`.**
+**1b. Discord access outside `internal/discordbot`.**
 - `internal/discordroles` gets a small interface: the handful of reads and writes it does (guild
   roles, member, member role add/remove, guild channels), with string IDs and Poracle return types
   it already exposes (`GuildRoleInfo`, `RoleInfo`, `ChannelInfo`).
@@ -165,9 +180,9 @@ Rollout (decided): one cutover release, with no side-by-side period and no opt-i
 - `api.RoleDeps` / `ConfigResolveDeps` depend on that interface plus a "list guild IDs/names"
   accessor instead of `*discordgo.Session`.
 - `internal/discordbot` provides the discordgo implementation, and `main.go` wires it.
-- After 1c, nothing outside `internal/discordbot` imports discordgo.
+- After 1b, nothing outside `internal/discordbot` imports discordgo.
 
-**1d. Cache access in one place.**
+**1c. Cache access in one place.**
 - Small `Bot` methods (`botUserID()`, `botUserName()`, `cachedGuildIDs()`, `cachedMember()`,
   `cachedChannel()`) replace direct `State.*` reads, so Phase 2 changes one spot per cache use.
 - `channel_ancestors.go` keeps its existing lookup interface.
@@ -178,14 +193,22 @@ Rollout (decided): one cutover release, with no side-by-side period and no opt-i
 - In Phase 2 the same accessors read disgo's caches, which `GUILDS` populates. The REST fallbacks
   stay in place for a cache miss.
 
-The split and order of the 1a–1d PRs are the builder's call. 1a is the largest and most valuable.
+**Phase 1 stage checks** (on top of the gate, after each task):
+- After 1a: the mapper and parity tests pass with their **expected token outputs unchanged**.
+  The diff may change how test inputs are built, but not what the tests expect.
+- After 1b: nothing outside `internal/discordbot` imports discordgo (a grep check).
+- At the end of Phase 1: a quick live check on a test guild on discordgo (a text command, a slash
+  command with autocomplete, a button), and confirm on this build that deleting a registered
+  channel does *not* disable it today.
 
-### Phase 2: the cutover (one PR)
+The order of 1a–1c within Phase 1 is the builder's call.
+
+### Phase 2: the cutover (tasks on the same branch)
 
 - **Client.**
   - `bot.New` (or `disgo.New`) with today's intents (guild messages, direct messages, guild
     members, message content, guild message reactions) **plus `GUILDS`** (see Goals).
-  - Cache flags enabled for what 1d reads: guilds, channels including threads, members, and our
+  - Cache flags enabled for what 1c reads: guilds, channels including threads, members, and our
     own user from the ready event.
   - Token selection stays in `DiscordGatewayToken()`. Split-bot startup failure stays fatal, and
     single-bot failure stays log-and-continue, matching today's `openWithRetry` behaviour.
@@ -195,13 +218,16 @@ The split and order of the 1a–1d PRs are the builder's call. 1a is the largest
   disgo has its own, but our handlers' logging and the behaviour `recoverHandler` documents
   should stay ours. Before switching, the nil-guard semantics are re-checked against disgo's event
   types.
+- **Slash definitions.** `definitions.go` / `localization.go` (and their tests) port directly to
+  disgo's `discord.ApplicationCommandCreate` and option types, as their own commit. `Fingerprint`
+  hashes the new definitions. The changed JSON re-registers commands once per scope in the
+  cutover release, which is a harmless bulk overwrite.
 - **Interactions.**
   - Slash dispatch converts disgo's slash interaction data into the Phase 1 `Option` tree.
   - Autocomplete returns choices through disgo.
   - Deferred responses, edits and follow-ups, and ephemeral flags behave as today
     (`reply.go`, `buttons.go`, thread-join).
-  - Registration converts the Phase 1 definitions to `discord.ApplicationCommandCreate` and
-    bulk-overwrites them, globally or per guild as today.
+  - Registration bulk-overwrites the definitions, globally or per guild as today.
 - **REST.** Every call listed under Current state moves to disgo's `rest` client, including
   `GuildMembers` paging (1000 per page, `after` cursor) in reconciliation, threads, webhooks,
   emoji, bulk delete and pins.
@@ -215,12 +241,13 @@ The split and order of the 1a–1d PRs are the builder's call. 1a is the largest
   #686). If those are still unreleased when Phase 2 starts, pin a `main` commit and say why in a
   `go.mod` comment.
 - **Tests.** The 43 test files that build discordgo values move to disgo values, or to Phase 1
-  types where that is what they test. The mapper/parity suites shouldn't need changes in Phase 2.
+  types where that is what they test. The mapper/parity suites must not change in Phase 2; if they
+  need to, the port has changed behaviour.
 
 ### Verification for Phase 2
 
-The full gate, plus a manual smoke test on a test guild before merge. The PR includes the
-checklist with results:
+The full gate after each task, plus a manual smoke test on a test guild before the PR is opened.
+The PR includes the checklist with results:
 
 - `!command` in a DM and in a registered channel; refused in an unregistered channel.
 - A slash command with autocomplete; a deferred reply with follow-ups.
@@ -239,7 +266,8 @@ checklist with results:
 
 ## Left to the builder
 
-- The exact shape and names of the Phase 1 types and interfaces, and how 1a–1d are split into PRs.
+- The exact shape and names of the Phase 1 types and interfaces, and how each phase is split into
+  tasks and commits.
 - How to bridge slog to logrus.
 - Which disgo client constructor and options to use, and the event listener style
   (`bot.NewListenerFunc` vs `handler` router).
@@ -247,9 +275,7 @@ checklist with results:
 
 ## Calls made while writing this (check these)
 
-- Phase 1 PRs ship on discordgo and merge to develop one by one. Phase 2 is one PR.
-- The 1b fingerprint change causes one slash command re-registration, in the release that
-  carries 1b.
+- Slash commands are re-registered once, in the cutover release.
 - An ID that fails to convert to a snowflake is treated as "not found", never as a panic.
 - Keep our own panic recover around handlers even though disgo has one.
 - disgo version: the newest tag, or a pinned `main` commit if the gateway fixes since v0.20.0
