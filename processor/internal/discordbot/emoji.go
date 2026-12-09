@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
 	"github.com/disgoorg/disgo/discord"
 	log "github.com/sirupsen/logrus"
 
@@ -20,7 +19,7 @@ import (
 // handleEmoji handles the !poracle-emoji text command (Discord-specific
 // gateway path). Forwards to RunEmojiOperation and emits each reply directly
 // so progress streams as the upload runs.
-func (b *Bot) handleEmoji(m *discordgo.MessageCreate, args []string) {
+func (b *Bot) handleEmoji(m *message, args []string) {
 	if !bot.IsAdmin(b.Cfg, "discord", m.Author.ID) {
 		_ = b.react(m.ChannelID, m.ID, "🙅")
 		return
@@ -224,7 +223,7 @@ func (b *Bot) RunEmojiOperation(channelID, guildID string, upload, overwrite boo
 // sendOneReply emits one bot.Reply, an attachment referencing the
 // triggering message. Used by handleEmoji to forward the RunEmojiOperation
 // reply slice to the channel.
-func (b *Bot) sendOneReply(m *discordgo.MessageCreate, reply bot.Reply) {
+func (b *Bot) sendOneReply(m *message, reply bot.Reply) {
 	if reply.Attachment != nil {
 		_, err := b.sendMessage(m.ChannelID, discord.MessageCreate{
 			Content:          reply.Text,

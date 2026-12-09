@@ -3,11 +3,8 @@ package discordbot
 import (
 	"encoding/json"
 	"io"
-	"strings"
 	"testing"
-	"time"
 
-	"github.com/bwmarrin/discordgo"
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/snowflake/v2"
@@ -55,11 +52,11 @@ func (s *messagingRESTStub) AddReaction(channelID, messageID snowflake.ID, emoji
 	return nil
 }
 
-func guildMessage(id, channelID, guildID, authorID string) *discordgo.MessageCreate {
-	return &discordgo.MessageCreate{Message: &discordgo.Message{
+func guildMessage(id, channelID, guildID, authorID string) *message {
+	return &message{
 		ID: id, ChannelID: channelID, GuildID: guildID,
-		Author: &discordgo.User{ID: authorID},
-	}}
+		Author: &messageAuthor{ID: authorID},
+	}
 }
 
 func TestSendReplies_TextRepliesWithReference(t *testing.T) {
@@ -178,71 +175,5 @@ func TestReact_EscapesHash(t *testing.T) {
 	}
 	if stub.reactions[0] != "1/2/%23️⃣" {
 		t.Errorf("reaction = %q", stub.reactions[0])
-	}
-}
-
-func TestEmbedFromDiscordgo_AllFields(t *testing.T) {
-	in := &discordgo.MessageEmbed{
-		URL: "https://u", Type: discordgo.EmbedTypeRich, Title: "t", Description: "d",
-		Timestamp: "2026-01-02T03:04:05.678Z", Color: 0xabcdef,
-		Footer:    &discordgo.MessageEmbedFooter{Text: "f", IconURL: "fi", ProxyIconURL: "fp"},
-		Image:     &discordgo.MessageEmbedImage{URL: "i", ProxyURL: "ip", Width: 1, Height: 2},
-		Thumbnail: &discordgo.MessageEmbedThumbnail{URL: "th", ProxyURL: "tp", Width: 3, Height: 4},
-		Video:     &discordgo.MessageEmbedVideo{URL: "v", Width: 5, Height: 6},
-		Provider:  &discordgo.MessageEmbedProvider{URL: "pu", Name: "pn"},
-		Author:    &discordgo.MessageEmbedAuthor{URL: "au", Name: "an", IconURL: "ai", ProxyIconURL: "ap"},
-		Fields: []*discordgo.MessageEmbedField{
-			{Name: "n1", Value: "v1", Inline: true},
-			{Name: "n2", Value: "v2"},
-		},
-	}
-	out := embedFromDiscordgo(in)
-
-	// The JSON Discord receives must carry the same values.
-	gotJSON, _ := json.Marshal(out)
-	wantJSON, _ := json.Marshal(in)
-	var got, want map[string]any
-	json.Unmarshal(gotJSON, &got)
-	json.Unmarshal(wantJSON, &want)
-	// discordgo keeps the timestamp string; disgo re-encodes the parsed time.
-	ts, _ := time.Parse(time.RFC3339, want["timestamp"].(string))
-	gotTS, _ := time.Parse(time.RFC3339, got["timestamp"].(string))
-	if !ts.Equal(gotTS) {
-		t.Errorf("timestamp %v, want %v", got["timestamp"], want["timestamp"])
-	}
-	delete(got, "timestamp")
-	delete(want, "timestamp")
-	g, _ := json.Marshal(got)
-	w, _ := json.Marshal(want)
-	if string(g) != string(w) {
-		t.Errorf("embed JSON\n got %s\nwant %s", g, w)
-	}
-}
-
-func TestEmbedFromDiscordgo_BadTimestampDropsOnlyTimestamp(t *testing.T) {
-	out := embedFromDiscordgo(&discordgo.MessageEmbed{Title: "t", Timestamp: "yesterday"})
-	if out.Title != "t" || out.Timestamp != nil {
-		t.Errorf("embed = %+v", out)
-	}
-}
-
-func TestEmbedFromDiscordgo_TimestampLayouts(t *testing.T) {
-	want := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	for _, in := range []string{"2026-01-02T03:04:05Z", "2026-01-02T05:04:05+0200", "2026-01-02T03:04:05"} {
-		out := embedFromDiscordgo(&discordgo.MessageEmbed{Timestamp: in})
-		if out.Timestamp == nil || !out.Timestamp.Equal(want) {
-			t.Errorf("timestamp %q → %v, want %v", in, out.Timestamp, want)
-		}
-	}
-}
-
-func TestEmbedFromDiscordgo_EmptyFooterOmitted(t *testing.T) {
-	out := embedFromDiscordgo(&discordgo.MessageEmbed{Footer: &discordgo.MessageEmbedFooter{IconURL: "i"}})
-	if out.Footer != nil {
-		t.Errorf("footer = %+v, want nil", out.Footer)
-	}
-	raw, _ := json.Marshal(out)
-	if strings.Contains(string(raw), "footer") {
-		t.Errorf("embed JSON has a footer: %s", raw)
 	}
 }

@@ -86,8 +86,7 @@ func (d *Dispatcher) SyncCommands() error {
 	}
 	appID, ok := d.parsedAppID()
 	if !ok {
-		log.Warnf("slash: application id %q is not a valid snowflake; skipping slash command registration", d.appID)
-		return nil
+		return d.invalidAppIDError("register slash commands")
 	}
 
 	useCache := d.cfg.CachePath != ""
@@ -173,8 +172,7 @@ func (d *Dispatcher) ClearGlobalCommands() error {
 	}
 	appID, ok := d.parsedAppID()
 	if !ok {
-		log.Warnf("slash: application id %q is not a valid snowflake; skipping global slash command clear", d.appID)
-		return nil
+		return d.invalidAppIDError("clear global slash commands")
 	}
 	log.Info("slash: clearing all globally-registered slash commands")
 	if err := overwrite(api, appID, 0, nil); err != nil {
@@ -203,8 +201,7 @@ func (d *Dispatcher) ClearGuildCommands() error {
 	}
 	appID, ok := d.parsedAppID()
 	if !ok {
-		log.Warnf("slash: application id %q is not a valid snowflake; skipping guild slash command clear", d.appID)
-		return nil
+		return d.invalidAppIDError("clear guild slash commands")
 	}
 	if len(d.cfg.Guilds) == 0 {
 		log.Warn("slash: clear guild requested but no guilds configured")
@@ -238,4 +235,11 @@ func (d *Dispatcher) ClearGuildCommands() error {
 		}
 	}
 	return lastErr
+}
+
+// invalidAppIDError reports an application ID that is not a snowflake. It
+// wraps ErrSlashNotConfigured so !pa slash reports it as a configuration
+// problem rather than silently doing nothing.
+func (d *Dispatcher) invalidAppIDError(action string) error {
+	return fmt.Errorf("%w: cannot %s: application id %q is not a valid snowflake", ErrSlashNotConfigured, action, d.appID)
 }

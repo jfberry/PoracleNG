@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/snowflake/v2"
@@ -645,23 +644,21 @@ func (r *Reconciliation) SendGreetings(id string) {
 		_ = json.Unmarshal(c, &content)
 	}
 
-	// embed → embeds normalization. The embeds are decoded with discordgo's
-	// lenient embed type, as before, then converted field by field.
-	var embeds []*discordgo.MessageEmbed
+	// embed → embeds normalization: a plural "embeds" replaces a singular
+	// "embed". Each embed decodes with the lenient JSON shape.
+	var embeds []discord.Embed
 	if e, ok := raw["embed"]; ok {
-		var embed discordgo.MessageEmbed
-		if json.Unmarshal(e, &embed) == nil {
-			embeds = []*discordgo.MessageEmbed{&embed}
+		if embed, ok := disgoutil.DecodeEmbed(e); ok {
+			embeds = []discord.Embed{embed}
 		}
 	}
 	if e, ok := raw["embeds"]; ok {
-		var list []*discordgo.MessageEmbed
-		if json.Unmarshal(e, &list) == nil {
+		if list, ok := disgoutil.DecodeEmbeds(e); ok {
 			embeds = list
 		}
 	}
 
-	msg := discord.MessageCreate{Content: content, Embeds: embedsFromDiscordgo(embeds)}
+	msg := discord.MessageCreate{Content: content, Embeds: embeds}
 	if msg.Content != "" || len(msg.Embeds) > 0 {
 		if _, err := r.rest.CreateMessage(chID, msg); err != nil {
 			r.log.Errorf("Cannot send welcome message to %s: %v", id, err)

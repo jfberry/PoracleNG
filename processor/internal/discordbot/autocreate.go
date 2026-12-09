@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/snowflake/v2"
 	log "github.com/sirupsen/logrus"
@@ -222,7 +221,7 @@ func (b *Bot) loadChannelTemplates() ([]channelTemplate, error) {
 
 // handleAutocreate handles the !autocreate command.
 // Loads a channel template, creates Discord categories and channels, and registers them.
-func (b *Bot) handleAutocreate(m *discordgo.MessageCreate, args, rawArgs []string) {
+func (b *Bot) handleAutocreate(m *message, args, rawArgs []string) {
 	if !bot.IsAdmin(b.Cfg, "discord", m.Author.ID) {
 		_ = b.react(m.ChannelID, m.ID, "🙅")
 		return
@@ -754,10 +753,10 @@ func (b *Bot) runOneAutocreateCommand(actor *autocreateActor, rep reporter, guil
 			if len(rest) == 0 {
 				continue
 			}
-			synth := &discordgo.MessageCreate{Message: &discordgo.Message{
+			synth := &message{
 				ChannelID: actor.ChannelID,
-				Author:    &discordgo.User{ID: actor.UserID, Username: actor.UserName},
-			}}
+				Author:    &messageAuthor{ID: actor.UserID, Username: actor.UserName},
+			}
 			b.sendReplies(synth, rest)
 		}
 	}
@@ -1282,7 +1281,7 @@ func (r *discordChannelReporter) Error(msg string) { _, _ = r.b.sendText(r.chann
 //	                       translatable, order-independent)
 //
 // Empty rule name = run every rule in turn.
-func (b *Bot) handleAutocreateSync(m *discordgo.MessageCreate, args []string) {
+func (b *Bot) handleAutocreateSync(m *message, args []string) {
 	tr := b.Translations.For(b.Cfg.General.Locale)
 
 	var ruleName string

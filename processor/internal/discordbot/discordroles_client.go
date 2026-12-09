@@ -182,3 +182,8 @@ func (c *rolesClient) User(id string) (*discordroles.User, error) {
 func (c *rolesClient) GuildIDs() []string {
 	return c.b.cachedGuildIDs()
 }
+
+// CachedGuildName implements discordroles.GuildNamer from the gateway cache.
+func (c *rolesClient) CachedGuildName(id string) (string, bool) {
+	return c.b.cachedGuildName(id)
+}

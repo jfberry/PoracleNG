@@ -3,20 +3,20 @@ package discordbot
 import (
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordroles"
 )
 
-type fakeChannels map[string]*discordgo.Channel
+type fakeChannels map[string]*discordroles.Channel
 
-func (f fakeChannels) stateChannel(id string) (*discordgo.Channel, error) {
+func (f fakeChannels) stateChannel(id string) (*discordroles.Channel, error) {
 	if ch, ok := f[id]; ok {
 		return ch, nil
 	}
-	return nil, discordgo.ErrStateNotFound
+	return nil, errChannelNotCached
 }
 
-func (f fakeChannels) apiChannel(id string) (*discordgo.Channel, error) {
-	return nil, discordgo.ErrStateNotFound
+func (f fakeChannels) apiChannel(id string) (*discordroles.Channel, error) {
+	return nil, errChannelNotCached
 }
 
 func TestChannelAncestors(t *testing.T) {

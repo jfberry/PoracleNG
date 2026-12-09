@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/snowflake/v2"
@@ -242,33 +241,11 @@ func TestApplyAutocreate_ChannelCreateBodiesMatchDiscordgo(t *testing.T) {
 	if catID != "5001" {
 		t.Fatalf("category id = %q, want 5001", catID)
 	}
-	assertSameJSON(t, "category", stub.channelCreates[0], discordgo.GuildChannelCreateData{
-		Name: "Gent",
-		Type: discordgo.ChannelTypeGuildCategory,
-		PermissionOverwrites: []*discordgo.PermissionOverwrite{{
-			ID: "900", Type: discordgo.PermissionOverwriteTypeRole,
-			Allow: discordgo.PermissionViewChannel | discordgo.PermissionManageThreads,
-			Deny:  discordgo.PermissionSendMessages,
-		}},
-	})
-	assertSameJSON(t, "text channel", stub.channelCreates[1], discordgo.GuildChannelCreateData{
-		Name:     "Gent-alerts",
-		Type:     discordgo.ChannelTypeGuildText,
-		Topic:    "Alerts for Gent",
-		ParentID: catID,
-		PermissionOverwrites: []*discordgo.PermissionOverwrite{{
-			ID: "901", Type: discordgo.PermissionOverwriteTypeRole,
-			Allow: discordgo.PermissionViewChannel | discordgo.PermissionReadMessageHistory | 0x0000002000000000,
-			Deny:  discordgo.PermissionMentionEveryone,
-		}},
-	})
+	assertSameJSON(t, "category", stub.channelCreates[0], json.RawMessage(`{"name":"Gent","type":4,"permission_overwrites":[{"id":"900","type":0,"deny":"2048","allow":"17179870208"}]}`))
+	assertSameJSON(t, "text channel", stub.channelCreates[1], json.RawMessage(`{"name":"Gent-alerts","type":0,"topic":"Alerts for Gent","permission_overwrites":[{"id":"901","type":0,"deny":"131072","allow":"137439020032"}],"parent_id":"`+catID+`"}`))
 	// A voice channel's topic is deliberately not sent (disgo's voice create
 	// has no topic field; Discord ignores topic on voice channels).
-	assertSameJSON(t, "voice channel", stub.channelCreates[2], discordgo.GuildChannelCreateData{
-		Name:     "Gent-voice",
-		Type:     discordgo.ChannelTypeGuildVoice,
-		ParentID: catID,
-	})
+	assertSameJSON(t, "voice channel", stub.channelCreates[2], json.RawMessage(`{"name":"Gent-voice","type":2,"parent_id":"`+catID+`"}`))
 	if result.ChannelIDs["Gent-alerts"] != "5002" || result.ChannelIDs["Gent-voice"] != "5003" {
 		t.Errorf("channel ids = %v", result.ChannelIDs)
 	}
@@ -316,15 +293,7 @@ func TestChannelCreateBody_MemberOverwriteMatchesDiscordgo(t *testing.T) {
 			UserID: 777, Allow: discord.Permissions(allow), Deny: discord.Permissions(deny),
 		}},
 	}
-	assertSameJSON(t, "member overwrite channel", got, discordgo.GuildChannelCreateData{
-		Name:     "solo",
-		Type:     discordgo.ChannelTypeGuildText,
-		ParentID: "42",
-		PermissionOverwrites: []*discordgo.PermissionOverwrite{{
-			ID: "777", Type: discordgo.PermissionOverwriteTypeMember,
-			Allow: discordgo.PermissionSendMessages, Deny: discordgo.PermissionManageWebhooks,
-		}},
-	})
+	assertSameJSON(t, "member overwrite channel", got, json.RawMessage(`{"name":"solo","type":0,"permission_overwrites":[{"id":"777","type":1,"deny":"536870912","allow":"2048"}],"parent_id":"42"}`))
 }
 
 // TestApplyAutocreate_InvalidGuildCreatesNothing: a guild ID that isn't a
@@ -360,12 +329,7 @@ func TestCreateThreadsForChannel_PrivateThreadBody(t *testing.T) {
 	if len(stub.threadCreates) != 1 || stub.threadParents[0] != 222 {
 		t.Fatalf("thread creates = %d in %v, want 1 in 222", len(stub.threadCreates), stub.threadParents)
 	}
-	assertSameJSON(t, "thread", stub.threadCreates[0], discordgo.ThreadStart{
-		Name:                "Hundo gent",
-		Type:                discordgo.ChannelTypeGuildPrivateThread,
-		AutoArchiveDuration: 10080,
-		Invitable:           false,
-	})
+	assertSameJSON(t, "thread", stub.threadCreates[0], json.RawMessage(`{"name":"Hundo gent","auto_archive_duration":10080,"type":12,"invitable":false}`))
 	if len(entries) != 1 || entries[0].ThreadID != "5001" {
 		t.Fatalf("entries = %+v, want thread 5001", entries)
 	}
@@ -420,10 +384,7 @@ func TestEmitPickerPost_ComponentsAndPin(t *testing.T) {
 		t.Errorf("embeds = %+v", msg.Embeds)
 	}
 	got := buttonsByCustomID(t, msg.Components)
-	want := buttonsByCustomID(t, []discordgo.MessageComponent{discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-		discordgo.Button{Label: "Hundo", Style: discordgo.PrimaryButton, CustomID: "poracle:thread:222:601:join"},
-		discordgo.Button{Label: "Nundo", Style: discordgo.SecondaryButton, CustomID: "poracle:thread:222:602:join"},
-	}}})
+	want := buttonsByCustomID(t, json.RawMessage(`[{"components":[{"label":"Hundo","style":1,"disabled":false,"custom_id":"poracle:thread:222:601:join","type":2},{"label":"Nundo","style":2,"disabled":false,"custom_id":"poracle:thread:222:602:join","type":2}],"type":1}]`))
 	if len(got) != len(want) {
 		t.Fatalf("buttons = %v, want %v", got, want)
 	}

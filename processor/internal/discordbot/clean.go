@@ -3,7 +3,6 @@ package discordbot
 import (
 	"time"
 
-	"github.com/bwmarrin/discordgo"
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/snowflake/v2"
 	log "github.com/sirupsen/logrus"
@@ -33,7 +32,7 @@ const bulkDeleteAgeLimit = 13 * 24 * time.Hour
 //     DMs — DM cleanup falls through to per-message.
 //   - Older (>13d) bot messages → per-message DeleteMessage.
 //   - Single message can use either path; bulk with one ID works.
-func (b *Bot) handleClean(m *discordgo.MessageCreate) {
+func (b *Bot) handleClean(m *message) {
 	isAdmin := bot.IsAdmin(b.Cfg, "discord", m.Author.ID)
 	isDM := m.GuildID == ""
 	if !isAdmin && !isDM {

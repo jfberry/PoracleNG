@@ -51,3 +51,24 @@ type Client interface {
 	// GuildIDs returns the guilds the gateway knows about.
 	GuildIDs() []string
 }
+
+// GuildNamer is an optional Client extension: a guild name from the gateway
+// cache, with no request.
+type GuildNamer interface {
+	CachedGuildName(id string) (string, bool)
+}
+
+// GuildName returns a guild's name, from the gateway cache when c offers one
+// and the guild is cached, otherwise from c.Guild.
+func GuildName(c Client, id string) (string, error) {
+	if n, ok := c.(GuildNamer); ok {
+		if name, ok := n.CachedGuildName(id); ok {
+			return name, nil
+		}
+	}
+	g, err := c.Guild(id)
+	if err != nil {
+		return "", err
+	}
+	return g.Name, nil
+}

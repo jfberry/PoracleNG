@@ -1,4 +1,4 @@
-// Package discordbot runs a Discord bot using discordgo for gateway events.
+// Package discordbot runs a Discord bot using disgo for gateway events.
 // It receives messages, parses commands, executes them via the bot framework,
 // and sends replies back to the channel or DM.
 package discordbot
@@ -6,6 +6,7 @@ package discordbot
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,9 +15,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo"
+	disgobot "github.com/disgoorg/disgo/bot"
+	"github.com/disgoorg/disgo/cache"
 	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/events"
+	"github.com/disgoorg/disgo/gateway"
 	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
@@ -40,8 +46,8 @@ func slashCachePath(baseDir string) string {
 // Bot is the Discord bot gateway handler.
 type Bot struct {
 	bot.BotDeps
-	session        *discordgo.Session
-	rest           rest.Rest // disgo REST client; callers move over from session in a later step
+	client         *disgobot.Client // gateway client; nil until the first connection attempt builds it
+	rest           rest.Rest        // REST client, shared with client; outlives the gateway (see CloseREST)
 	nlpParser      *nlp.Parser
 	reconciliation *Reconciliation
 	stopCh         chan struct{}
@@ -93,17 +99,75 @@ func newRESTClient(token string) rest.Rest {
 	return rest.New(rest.NewClient(token, rest.WithLogger(disgoutil.NewSlogLogger())))
 }
 
+// gatewayIntents are the gateway intents the bot asks for. GUILDS was added
+// with the disgo port: it brings GUILD_CREATE (guild names, channels and
+// threads into the cache) and the channel/thread delete events.
+var gatewayIntents = []gateway.Intents{
+	gateway.IntentGuilds,
+	gateway.IntentGuildMessages,
+	gateway.IntentDirectMessages,
+	gateway.IntentGuildMembers,
+	gateway.IntentMessageContent,
+	gateway.IntentGuildMessageReactions,
+}
+
+// gatewayCacheFlags are the caches the gateway keeps: guilds, guild channels
+// (threads are guild channels in disgo's channel cache) and members.
+const gatewayCacheFlags = cache.FlagGuilds | cache.FlagChannels | cache.FlagMembers
+
+// gatewayConfigOpts is the gateway configuration New uses.
+func gatewayConfigOpts() []gateway.ConfigOpt {
+	return []gateway.ConfigOpt{gateway.WithIntents(gatewayIntents...)}
+}
+
+// clientBuildError marks a failure to build the disgo client (bad token
+// format, or the /gateway lookup failing) as opposed to a failure to connect.
+type clientBuildError struct{ err error }
+
+func (e *clientBuildError) Error() string { return "build Discord client: " + e.err.Error() }
+func (e *clientBuildError) Unwrap() error { return e.err }
+
+// newGatewayClient builds the disgo client for the gateway. It shares b.rest
+// so every REST call goes through one client and one set of rate limits.
+// Events are dispatched asynchronously, one goroutine per listener call as
+// discordgo did, so a slow command never stalls the gateway read loop (and
+// with it heartbeat ACKs and the 3-second interaction deadline). Every
+// listener goes through recoverHandler.
+func (b *Bot) newGatewayClient(token string) (*disgobot.Client, error) {
+	return disgo.New(token,
+		disgobot.WithLogger(disgoutil.NewSlogLogger()),
+		disgobot.WithRestClient(b.rest),
+		disgobot.WithRest(b.rest),
+		disgobot.WithGatewayConfigOpts(gatewayConfigOpts()...),
+		disgobot.WithCacheConfigOpts(cache.WithCaches(gatewayCacheFlags)),
+		disgobot.WithEventManagerConfigOpts(disgobot.WithAsyncEventsEnabled()),
+		disgobot.WithGatewayCloseHandler(onGatewayClosed),
+		disgobot.WithEventListenerFunc(recoverHandler("MESSAGE_CREATE", b.onMessageCreate)),
+		disgobot.WithEventListenerFunc(recoverHandler("GUILD_MEMBER_UPDATE", b.onGuildMemberUpdate)),
+		disgobot.WithEventListenerFunc(recoverHandler("GUILD_MEMBER_REMOVE", b.onGuildMemberRemove)),
+		disgobot.WithEventListenerFunc(recoverHandler("CHANNEL_DELETE", b.onChannelDelete)),
+		disgobot.WithEventListenerFunc(recoverHandler("THREAD_DELETE", b.onThreadDelete)),
+		disgobot.WithEventListenerFunc(recoverHandler("INTERACTION_CREATE", b.onApplicationCommand)),
+		disgobot.WithEventListenerFunc(recoverHandler("INTERACTION_CREATE", b.onAutocomplete)),
+		disgobot.WithEventListenerFunc(recoverHandler("INTERACTION_CREATE", b.onComponentInteraction)),
+	)
+}
+
+// onGatewayClosed runs when the gateway stops for good: disgo reconnects and
+// resumes on its own, and gives up only on a close code Discord marks as not
+// reconnectable (bad token, disallowed intents, ...) or a payload it cannot
+// decode.
+func onGatewayClosed(_ gateway.Gateway, err error) {
+	if err != nil {
+		log.Errorf("Discord gateway closed and will not reconnect: %v — commands and reconciliation are stopped until restart", err)
+	}
+}
+
 // New creates and starts a Discord bot, retrying transient gateway failures until
 // connected or ctx is cancelled. Returns the bot (for shutdown) or an error.
 func New(ctx context.Context, cfg Config) (*Bot, error) {
-	session, err := discordgo.New("Bot " + cfg.Token)
-	if err != nil {
-		return nil, err
-	}
-
 	b := &Bot{
 		BotDeps:       cfg.BotDeps,
-		session:       session,
 		rest:          newRESTClient(cfg.Token),
 		nlpParser:     cfg.NLPParser,
 		stopCh:        make(chan struct{}),
@@ -117,30 +181,11 @@ func New(ctx context.Context, cfg Config) (*Bot, error) {
 
 	b.autocreateSync = newAutocreateSyncer()
 
-	session.Identify.Intents = discordgo.IntentsGuildMessages |
-		discordgo.IntentsDirectMessages |
-		discordgo.IntentsGuildMembers |
-		discordgo.IntentsMessageContent |
-		discordgo.IntentsGuildMessageReactions
-
-	// Every handler goes through recoverHandler: discordgo runs each in its
-	// own goroutine without a recover, so a panic would end the process.
-	session.AddHandler(recoverHandler("MESSAGE_CREATE", b.onMessageCreate))
-
-	// Reconciliation event handlers.
-	session.AddHandler(recoverHandler("GUILD_MEMBER_UPDATE", b.onGuildMemberUpdate))
-	session.AddHandler(recoverHandler("GUILD_MEMBER_REMOVE", b.onGuildMemberRemove))
-	session.AddHandler(recoverHandler("CHANNEL_DELETE", b.onChannelDelete))
-	session.AddHandler(recoverHandler("THREAD_DELETE", b.onThreadDelete))
-
-	// Thread-join button interactions.
-	session.AddHandler(recoverHandler("INTERACTION_CREATE", b.onInteractionCreate))
-
 	// Construct the slash dispatcher when enabled. Attach binds it to the
-	// session and shared deps; the actual ApplicationCommandBulkOverwrite
-	// happens after session.Open() so we have an appID to push under.
-	// When disabled, b.slash stays nil and onInteractionCreate skips the
-	// ApplicationCommand/Autocomplete branches.
+	// REST client and shared deps; the bulk overwrite happens after the
+	// gateway opens so we have an appID to push under. When disabled,
+	// b.slash stays nil and the interaction listeners skip the
+	// command/autocomplete branches.
 	if cfg.Cfg.Discord.SlashCommands.Enabled {
 		scope := "guilds=" + fmt.Sprint(cfg.Cfg.Discord.SlashCommands.Guilds)
 		if cfg.Cfg.Discord.SlashCommands.RegisterGlobally {
@@ -155,13 +200,27 @@ func New(ctx context.Context, cfg Config) (*Bot, error) {
 			CachePath: slashCachePath(cfg.Cfg.BaseDir),
 			ForceSync: cfg.ForceSyncSlash,
 		})
-		b.slash.Attach(session, b.newRolesClient(), b.rest, &b.BotDeps, b.Registry, b.Translations, b.Cfg)
+		b.slash.Attach(b.newRolesClient(), b.rest, &b.BotDeps, b.Registry, b.Translations, b.Cfg)
 	} else {
 		log.Info("slash: dispatcher disabled ([discord.slash_commands] enabled=false)")
 	}
 
-	if err := openWithRetry(ctx, session.Open); err != nil {
-		session.Close()
+	// The client is built inside the retried step: building it looks up the
+	// gateway URL over REST, which fails like a connection does while the
+	// network is down.
+	open := func() error {
+		if b.client == nil {
+			client, err := b.newGatewayClient(cfg.Token)
+			if err != nil {
+				return &clientBuildError{err: err}
+			}
+			b.client = client
+		}
+		return b.client.OpenGateway(ctx)
+	}
+	if err := openWithRetry(ctx, open); err != nil {
+		b.closeGateway()
+		b.CloseREST()
 		return nil, err
 	}
 
@@ -196,7 +255,12 @@ func New(ctx context.Context, cfg Config) (*Bot, error) {
 
 	// Set bot activity/status
 	if activity := cfg.Cfg.Discord.Activity; activity != "" {
-		if err := session.UpdateGameStatus(0, activity); err != nil {
+		pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err := b.client.SetPresence(pctx,
+			gateway.WithOnlineStatus(discord.OnlineStatusOnline),
+			gateway.WithPlayingActivity(activity))
+		cancel()
+		if err != nil {
 			log.Warnf("Discord bot: failed to set activity: %v", err)
 		}
 	}
@@ -226,10 +290,11 @@ func (b *Bot) logGuildPresence() {
 
 	rc := b.newRolesClient()
 	for _, gID := range b.cachedGuildIDs() {
-		// The cache may hold no guild names at startup — fetch via REST
+		// GUILDS fills the cache with guild names; a guild that hasn't
+		// arrived yet is fetched over REST.
 		guildName := gID
-		if full, err := rc.Guild(gID); err == nil {
-			guildName = full.Name
+		if name, err := discordroles.GuildName(rc, gID); err == nil {
+			guildName = name
 		}
 		presentGuilds[gID] = guildName
 
@@ -408,12 +473,6 @@ func (b *Bot) logGuildPresence() {
 	}
 }
 
-// Session returns the underlying discordgo session, or nil if the bot is not running.
-// Used by API endpoints that need to make Discord REST calls.
-func (b *Bot) Session() *discordgo.Session {
-	return b.session
-}
-
 // SlashDispatcher returns the slash.Dispatcher when slash commands are
 // enabled, or nil when disabled. Used by main.go to wire the BotDeps
 // slash lifecycle closures without exposing the private field.
@@ -483,9 +542,18 @@ func (b *Bot) Close() {
 	if b.stopKeepAlive != nil {
 		b.stopKeepAlive()
 	}
-	if b.session != nil {
-		b.session.Close()
+	b.closeGateway()
+}
+
+// closeGateway closes only the gateway connection. bot.Client.Close would
+// also close the REST client, which has to stay up until CloseREST.
+func (b *Bot) closeGateway() {
+	if b.client == nil || b.client.Gateway == nil {
+		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	b.client.Gateway.Close(ctx)
 }
 
 // CloseREST shuts the disgo REST client, waiting up to 5s for requests in
@@ -500,11 +568,15 @@ func (b *Bot) CloseREST() {
 	b.rest.Close(ctx)
 }
 
-func (b *Bot) onMessageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
-	// discordgo still dispatches an event it failed to decode, so the
-	// message can arrive empty (e.g. a component type it doesn't know).
-	if m == nil || m.Message == nil || m.Author == nil ||
-		s == nil || b.botUserID() == "" {
+func (b *Bot) onMessageCreate(e *events.MessageCreate) {
+	b.handleMessage(messageFromEvent(e))
+}
+
+// handleMessage runs the text-command path for one incoming message.
+func (b *Bot) handleMessage(m *message) {
+	// Ignore an empty message, and everything before READY (we can't yet
+	// tell our own messages apart).
+	if m == nil || m.Author == nil || m.Author.ID == "" || b.botUserID() == "" {
 		return
 	}
 	// Ignore own messages
@@ -622,7 +694,7 @@ func (b *Bot) onMessageCreate(s *discordgo.Session, m *discordgo.MessageCreate) 
 			continue
 		}
 
-		// Try Discord-specific commands first (require discordgo session directly)
+		// Try Discord-specific commands first (they call the Discord API directly)
 		if b.handleDiscordCommand(m, cmd.CommandKey, cmd.Args, cmd.RawArgs, isDM) {
 			continue
 		}
@@ -748,7 +820,7 @@ func (b *Bot) onMessageCreate(s *discordgo.Session, m *discordgo.MessageCreate) 
 
 // handleDiscordCommand dispatches Discord-specific commands that call the
 // Discord API directly. Returns true if the command was handled.
-func (b *Bot) handleDiscordCommand(m *discordgo.MessageCreate, cmdKey string, args, rawArgs []string, isDM bool) bool {
+func (b *Bot) handleDiscordCommand(m *message, cmdKey string, args, rawArgs []string, isDM bool) bool {
 	switch cmdKey {
 	case "cmd.channel":
 		b.handleChannel(m, args)
@@ -777,7 +849,7 @@ func (b *Bot) handleDiscordCommand(m *discordgo.MessageCreate, cmdKey string, ar
 }
 
 // sendReplies sends command replies for m through the disgo REST client.
-func (b *Bot) sendReplies(m *discordgo.MessageCreate, replies []bot.Reply) {
+func (b *Bot) sendReplies(m *message, replies []bot.Reply) {
 	// Reference the original message so responses show as replies.
 	// Synthetic messages (e.g. autocreate command runs) have no ID —
 	// nothing to react to or reference, and Discord rejects a
@@ -857,21 +929,19 @@ func (b *Bot) sendReplies(m *discordgo.MessageCreate, replies []bot.Reply) {
 					msg.Content = content
 				}
 
-				// Embed (singular) → embeds array. The JSON is decoded
-				// into discordgo's embed shape (a string timestamp) and
-				// converted, so decoding behaves as before.
+				// Embed (singular) → embeds array. Each embed decodes with
+				// the lenient JSON shape (a timestamp that isn't RFC 3339
+				// drops only the timestamp).
 				if e, ok := raw["embed"]; ok {
-					var embed discordgo.MessageEmbed
-					if json.Unmarshal(e, &embed) == nil {
-						msg.Embeds = []discord.Embed{embedFromDiscordgo(&embed)}
+					if embed, ok := disgoutil.DecodeEmbed(e); ok {
+						msg.Embeds = []discord.Embed{embed}
 					}
 				}
 
 				// Embeds (plural)
 				if e, ok := raw["embeds"]; ok {
-					var embeds []*discordgo.MessageEmbed
-					if json.Unmarshal(e, &embeds) == nil {
-						msg.Embeds = embedsFromDiscordgo(embeds)
+					if embeds, ok := disgoutil.DecodeEmbeds(e); ok {
+						msg.Embeds = embeds
 					}
 				}
 
@@ -922,69 +992,91 @@ func (b *Bot) sendReplies(m *discordgo.MessageCreate, replies []bot.Reply) {
 }
 
 // onGuildMemberUpdate is called when a guild member's roles change.
-func (b *Bot) onGuildMemberUpdate(s *discordgo.Session, m *discordgo.GuildMemberUpdate) {
-	if b.reconciliation == nil || !b.Cfg.Discord.CheckRole {
+func (b *Bot) onGuildMemberUpdate(e *events.GuildMemberUpdate) {
+	if e == nil || e.GenericGuildMember == nil {
 		return
 	}
-	if m.User == nil {
-		return
-	}
-	go b.reconciliation.ReconcileSingleUser(m.User.ID, b.Cfg.Reconciliation.Discord.RemoveInvalidUsers)
+	b.reconcileMemberEvent(e.Member.User.ID)
 }
 
 // onGuildMemberRemove is called when a member leaves a guild.
-func (b *Bot) onGuildMemberRemove(s *discordgo.Session, m *discordgo.GuildMemberRemove) {
-	if b.reconciliation == nil || !b.Cfg.Discord.CheckRole {
+func (b *Bot) onGuildMemberRemove(e *events.GuildMemberLeave) {
+	if e == nil {
 		return
 	}
-	if m.User == nil {
+	b.reconcileMemberEvent(e.User.ID)
+}
+
+// reconcileMemberEvent re-checks one user after a member event.
+func (b *Bot) reconcileMemberEvent(userID snowflake.ID) {
+	if b.reconciliation == nil || !b.Cfg.Discord.CheckRole || userID == 0 {
 		return
 	}
-	go b.reconciliation.ReconcileSingleUser(m.User.ID, b.Cfg.Reconciliation.Discord.RemoveInvalidUsers)
+	go b.reconciliation.ReconcileSingleUser(disgoutil.IDString(userID), b.Cfg.Reconciliation.Discord.RemoveInvalidUsers)
 }
 
 // onThreadDelete is called when a Discord thread is deleted (separate
-// gateway event from CHANNEL_DELETE). If the thread was registered as a
-// Poracle target, mark its humans row admin-disabled so the matcher /
-// dispatcher stop targeting it, and post an admin notice.
-func (b *Bot) onThreadDelete(s *discordgo.Session, ev *discordgo.ThreadDelete) {
-	if ev == nil || ev.Channel == nil {
+// gateway event from CHANNEL_DELETE, delivered with the GUILDS intent). If
+// the thread was registered as a Poracle target, mark its humans row
+// admin-disabled so the matcher / dispatcher stop targeting it, and post an
+// admin notice.
+func (b *Bot) onThreadDelete(e *events.ThreadDelete) {
+	if e == nil || e.GenericThread == nil || e.ThreadID == 0 {
 		return
 	}
-	res, err := b.DB.Exec(
-		`UPDATE humans SET admin_disable = 1, disabled_date = NOW() WHERE id = ? AND type = 'discord:thread'`,
-		ev.ID)
-	if err != nil {
-		log.Warnf("discord bot: disable deleted thread %s: %v", ev.ID, err)
-		return
+	name := ""
+	if e.Thread.ID() != 0 {
+		name = e.Thread.Name()
 	}
-	if rows, _ := res.RowsAffected(); rows > 0 {
-		b.PostAdminNotice(fmt.Sprintf(
-			":wastebasket: Discord thread `%s` (`%s`) was deleted — auto-disabled the registered tracking row.",
-			ev.Name, ev.ID,
-		))
-	}
+	disableDeletedTarget(b.dbExecer(), b.PostAdminNotice, "discord:thread", "thread", disgoutil.IDString(e.ThreadID), name)
 }
 
-// onChannelDelete is called when a Discord channel is deleted.
-// If the channel was registered as a tracking target, disable it. Posts
-// an admin notice so the operator knows a registered channel just
+// onChannelDelete is called when a Discord channel is deleted (GUILDS
+// intent). If the channel was registered as a tracking target, disable it.
+// Posts an admin notice so the operator knows a registered channel just
 // vanished and needs cleanup attention.
-func (b *Bot) onChannelDelete(s *discordgo.Session, ch *discordgo.ChannelDelete) {
-	if ch == nil {
+func (b *Bot) onChannelDelete(e *events.GuildChannelDelete) {
+	if e == nil || e.GenericGuildChannel == nil || e.ChannelID == 0 {
 		return
 	}
-	res, err := b.DB.Exec(
-		`UPDATE humans SET admin_disable = 1, disabled_date = NOW() WHERE id = ? AND type = 'discord:channel'`,
-		ch.ID)
+	name := ""
+	if e.Channel != nil {
+		name = e.Channel.Name()
+	}
+	disableDeletedTarget(b.dbExecer(), b.PostAdminNotice, "discord:channel", "channel", disgoutil.IDString(e.ChannelID), name)
+}
+
+// execer is the part of *sql.DB disableDeletedTarget needs.
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+// dbExecer returns b.DB as an execer, or a nil interface when there is no DB.
+func (b *Bot) dbExecer() execer {
+	if b.DB == nil {
+		return nil
+	}
+	return b.DB
+}
+
+// disableDeletedTarget admin-disables the humans row of a deleted channel or
+// thread (humanType "discord:channel" or "discord:thread") and, when a row
+// was registered, posts an admin notice naming it.
+func disableDeletedTarget(db execer, notice func(string), humanType, kind, id, name string) {
+	if db == nil {
+		return
+	}
+	res, err := db.Exec(
+		`UPDATE humans SET admin_disable = 1, disabled_date = NOW() WHERE id = ? AND type = ?`,
+		id, humanType)
 	if err != nil {
-		log.Warnf("discord bot: disable deleted channel %s: %v", ch.ID, err)
+		log.Warnf("discord bot: disable deleted %s %s: %v", kind, id, err)
 		return
 	}
-	if rows, _ := res.RowsAffected(); rows > 0 {
-		b.PostAdminNotice(fmt.Sprintf(
-			":wastebasket: Discord channel `%s` (`%s`) was deleted — auto-disabled the registered tracking row.",
-			ch.Name, ch.ID,
+	if rows, _ := res.RowsAffected(); rows > 0 && notice != nil {
+		notice(fmt.Sprintf(
+			":wastebasket: Discord %s `%s` (`%s`) was deleted — auto-disabled the registered tracking row.",
+			kind, name, id,
 		))
 	}
 }

@@ -1,87 +1,120 @@
 package discordbot
 
 import (
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/cache"
 
+	"github.com/pokemon/poracleng/processor/internal/discordbot/disgoutil"
 	"github.com/pokemon/poracleng/processor/internal/discordroles"
 )
 
 // Every read of the gateway cache goes through these accessors so the cache
 // backend can change without touching the rest of the bot. They are safe
-// before READY and with no session: identity is "" and lookups miss.
+// before READY and with no client: identity is "" and lookups miss. An ID
+// that is not a snowflake is a miss.
+
+// caches returns the disgo gateway cache, or nil when there is no client.
+func (b *Bot) caches() cache.Caches {
+	if b == nil || b.client == nil {
+		return nil
+	}
+	return b.client.Caches
+}
 
 // botUserID is the bot's own user ID, "" until the gateway READY lands.
 func (b *Bot) botUserID() string {
-	if b == nil || b.session == nil || b.session.State == nil {
+	c := b.caches()
+	if c == nil {
 		return ""
 	}
-	st := b.session.State
-	st.RLock()
-	defer st.RUnlock()
-	if st.User == nil {
+	self, ok := c.SelfUser()
+	if !ok || self.ID == 0 {
 		return ""
 	}
-	return st.User.ID
+	return disgoutil.IDString(self.ID)
 }
 
 // botUserName is the bot's own username, "" until READY.
 func (b *Bot) botUserName() string {
-	if b == nil || b.session == nil || b.session.State == nil {
+	c := b.caches()
+	if c == nil {
 		return ""
 	}
-	st := b.session.State
-	st.RLock()
-	defer st.RUnlock()
-	if st.User == nil {
+	self, ok := c.SelfUser()
+	if !ok {
 		return ""
 	}
-	return st.User.Username
+	return self.Username
 }
 
-// cachedGuildIDs lists the guilds the gateway has told us about.
+// cachedGuildIDs lists the guilds the gateway has told us about: the cached
+// guilds plus those READY listed that have not arrived yet (still unready).
 func (b *Bot) cachedGuildIDs() []string {
-	if b == nil || b.session == nil || b.session.State == nil {
+	c := b.caches()
+	if c == nil {
 		return nil
 	}
-	st := b.session.State
-	st.RLock()
-	defer st.RUnlock()
-	ids := make([]string, 0, len(st.Guilds))
-	for _, g := range st.Guilds {
-		ids = append(ids, g.ID)
+	seen := map[string]bool{}
+	var ids []string
+	add := func(id string) {
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	for g := range c.Guilds() {
+		add(disgoutil.IDString(g.ID))
+	}
+	for _, id := range c.UnreadyGuildIDs() {
+		add(disgoutil.IDString(id))
 	}
 	return ids
 }
 
+// cachedGuildName returns a cached guild's name, or false on a miss.
+func (b *Bot) cachedGuildName(id string) (string, bool) {
+	c := b.caches()
+	gID, ok := disgoutil.ParseID(id)
+	if c == nil || !ok {
+		return "", false
+	}
+	g, ok := c.Guild(gID)
+	if !ok || g.Name == "" {
+		return "", false
+	}
+	return g.Name, true
+}
+
 // cachedMember returns the role IDs of a cached guild member.
 func (b *Bot) cachedMember(guildID, userID string) ([]string, bool) {
-	if b == nil || b.session == nil || b.session.State == nil {
+	c := b.caches()
+	if c == nil {
 		return nil, false
 	}
-	m, err := b.session.State.Member(guildID, userID)
-	if err != nil || m == nil {
+	ids, err := parseIDs(guildID, userID)
+	if err != nil {
 		return nil, false
 	}
-	return m.Roles, true
+	m, ok := c.Member(ids[0], ids[1])
+	if !ok {
+		return nil, false
+	}
+	roles := make([]string, 0, len(m.RoleIDs))
+	for _, r := range m.RoleIDs {
+		roles = append(roles, disgoutil.IDString(r))
+	}
+	return roles, true
 }
 
-// cachedChannel returns a cached channel, or false on a miss.
+// cachedChannel returns a cached guild channel or thread, or false on a miss.
 func (b *Bot) cachedChannel(id string) (discordroles.Channel, bool) {
-	if b == nil || b.session == nil || b.session.State == nil {
+	c := b.caches()
+	chID, ok := disgoutil.ParseID(id)
+	if c == nil || !ok {
 		return discordroles.Channel{}, false
 	}
-	ch, err := b.session.State.Channel(id)
-	if err != nil || ch == nil {
+	ch, ok := c.Channel(chID)
+	if !ok {
 		return discordroles.Channel{}, false
 	}
-	return gatewayChannel(ch), true
-}
-
-// gatewayChannel converts a discordgo cache channel; it goes away when the
-// cache moves to disgo.
-func gatewayChannel(ch *discordgo.Channel) discordroles.Channel {
-	return discordroles.Channel{
-		ID: ch.ID, Name: ch.Name, GuildID: ch.GuildID, ParentID: ch.ParentID,
-		Type: discordroles.ChannelType(ch.Type),
-	}
+	return *toChannel(ch), true
 }

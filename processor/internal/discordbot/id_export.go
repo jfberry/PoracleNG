@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
 	"github.com/disgoorg/disgo/discord"
 	log "github.com/sirupsen/logrus"
 
@@ -12,7 +11,7 @@ import (
 	"github.com/pokemon/poracleng/processor/internal/discordbot/disgoutil"
 )
 
-func (b *Bot) handleIDExport(m *discordgo.MessageCreate, args []string) {
+func (b *Bot) handleIDExport(m *message, args []string) {
 	if !bot.IsAdmin(b.Cfg, "discord", m.Author.ID) {
 		return
 	}

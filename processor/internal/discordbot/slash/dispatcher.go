@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/events"
 	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/config"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/disgoutil"
 	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/autocomplete"
 	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/autocomplete/listers"
 	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/mappers"
@@ -35,10 +38,9 @@ type Config struct {
 
 type Dispatcher struct {
 	cfg         Config
-	session     *discordgo.Session  // set by Attach()
 	roles       discordroles.Client // set by Attach()
-	rest        rest.Rest           // set by Attach(); command registration
-	appID       string              // set after session.Open()
+	rest        rest.Rest           // set by Attach(); registration, interaction follow-ups, DMs, the DM log
+	appID       string              // set once the gateway is open
 	deps        *bot.BotDeps
 	registry    *bot.Registry
 	bundle      *i18n.Bundle
@@ -85,7 +87,7 @@ func NewDispatcher(cfg Config) *Dispatcher {
 }
 
 // SetAppID stores the application ID used by SyncCommands. Called by the
-// discordbot wrapper after session.Open() resolves the bot's own user ID,
+// discordbot wrapper after the gateway opens and resolves the bot's own user ID,
 // which doubles as the Discord application ID for slash registration.
 func (d *Dispatcher) SetAppID(id string) {
 	if d == nil {
@@ -94,8 +96,7 @@ func (d *Dispatcher) SetAppID(id string) {
 	d.appID = id
 }
 
-func (d *Dispatcher) Attach(s *discordgo.Session, roles discordroles.Client, restClient rest.Rest, deps *bot.BotDeps, registry *bot.Registry, bundle *i18n.Bundle, cfg *config.Config) {
-	d.session = s
+func (d *Dispatcher) Attach(roles discordroles.Client, restClient rest.Rest, deps *bot.BotDeps, registry *bot.Registry, bundle *i18n.Bundle, cfg *config.Config) {
 	d.roles = roles
 	d.rest = restClient
 	d.deps = deps
@@ -149,21 +150,43 @@ func (d *Dispatcher) resolveCommandKey(slashName string) string {
 //  6. command_security check
 //  7. Map options to tokens
 //  8. Run command, send replies
-func (d *Dispatcher) HandleCommand(s *discordgo.Session, ic *discordgo.InteractionCreate) {
-	if d == nil || ic == nil {
+func (d *Dispatcher) HandleCommand(e *events.ApplicationCommandInteractionCreate) {
+	if d == nil || e == nil || e.Respond == nil {
 		return
 	}
+	data, ok := e.Data.(discord.SlashCommandInteractionData)
+	if !ok {
+		// User and message context-menu commands: Poracle registers none.
+		return
+	}
+	i := e.ApplicationCommandInteraction
+	d.handleCommand(d.responderFor(e.Respond, i), callerFrom(i), invocationFromDisgo(data))
+}
 
+// responderFor builds the responder for one interaction.
+func (d *Dispatcher) responderFor(respond events.InteractionResponderFunc, i discord.Interaction) responder {
+	r := eventResponder{respond: respond, appID: i.ApplicationID(), token: i.Token()}
+	if d.rest != nil {
+		r.api = d.rest
+	}
+	return r
+}
+
+// dmClient is the REST client for Reply.IsDM sends, nil when unset.
+func (d *Dispatcher) dmClient() dmAPI {
+	if d.rest == nil {
+		return nil
+	}
+	return d.rest
+}
+
+// handleCommand is HandleCommand after the interaction has been read.
+func (d *Dispatcher) handleCommand(r responder, c caller, inv slashopt.Invocation) {
 	// 1. Defer ephemerally. ALL slash responses are ephemeral; Reply.IsDM=true
 	//    later triggers an additional persistent DM via Send().
-	if s != nil {
-		if err := s.InteractionRespond(ic.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseDeferredChannelMessageWithSource,
-			Data: &discordgo.InteractionResponseData{Flags: discordgo.MessageFlagsEphemeral},
-		}); err != nil {
-			log.WithError(err).Warn("slash: failed to defer interaction")
-			return
-		}
+	if err := r.deferEphemeral(); err != nil {
+		log.WithError(err).Warn("slash: failed to defer interaction")
+		return
 	}
 
 	// Log every slash invocation (DM or channel) to the configured
@@ -172,31 +195,31 @@ func (d *Dispatcher) HandleCommand(s *discordgo.Session, ic *discordgo.Interacti
 	// of view — the audit log is the only place they show up. Logged
 	// unconditionally (before any auth/registration check) so even
 	// rejected attempts show up; that's the audit signal admins want.
-	d.logInvocation(s, ic)
+	d.logInvocation(c, inv)
 
 	// 2. Resolve invoked name. May be the operator-renamed/i18n variant.
-	invoked := ic.ApplicationCommandData().Name
+	invoked := inv.Command
 	cmdKey := d.resolveCommandKey(invoked)
 	if cmdKey == "" {
-		d.respondError(s, ic, "🛑 Unknown command.")
+		d.respondError(r, "🛑 Unknown command.")
 		return
 	}
 	if d.registry == nil || d.registry.Lookup(cmdKey) == nil {
-		d.respondError(s, ic, "🛑 Command not implemented.")
+		d.respondError(r, "🛑 Command not implemented.")
 		return
 	}
 	canon := canonShortName(cmdKey)
 
 	// 3. Disabled-command check (shared text+slash mechanism).
 	if d.cfgRoot != nil && bot.IsCommandDisabled(d.cfgRoot.General.DisabledCommands, cmdKey) {
-		d.respondError(s, ic, "🛑 This command is disabled by the operator.")
+		d.respondError(r, "🛑 This command is disabled by the operator.")
 		return
 	}
 
 	// 4. Build context.
-	ctx, err := d.buildContext(ic, cmdKey)
+	ctx, err := d.buildContext(c, cmdKey)
 	if err != nil {
-		d.respondError(s, ic, fmt.Sprintf("🛑 %s", err.Error()))
+		d.respondError(r, fmt.Sprintf("🛑 %s", err.Error()))
 		return
 	}
 
@@ -208,14 +231,14 @@ func (d *Dispatcher) HandleCommand(s *discordgo.Session, ic *discordgo.Interacti
 	// avoid a second store lookup here.
 	if !commandsSkippingRegistration[cmdKey] {
 		if d.deps != nil && d.deps.Humans != nil && !ctx.IsRegistered {
-			d.respondError(s, ic, registrationErrorText(d.cfgRoot, d.bundle, ctx.Language, ic.GuildID))
+			d.respondError(r, registrationErrorText(d.cfgRoot, d.bundle, ctx.Language, c.GuildID))
 			return
 		}
 	}
 
 	// 6. command_security check (text+slash shared config).
-	if !d.commandAllowed(ic, cmdKey, ctx.IsAdmin) {
-		d.respondError(s, ic, fmt.Sprintf("🛑 You don't have permission to run /%s.", invoked))
+	if !d.commandAllowed(c, cmdKey, ctx.IsAdmin) {
+		d.respondError(r, fmt.Sprintf("🛑 You don't have permission to run /%s.", invoked))
 		return
 	}
 
@@ -223,13 +246,12 @@ func (d *Dispatcher) HandleCommand(s *discordgo.Session, ic *discordgo.Interacti
 	var tokens []string
 	mapperFn := mappers.Lookup(canon)
 	if mapperFn == nil {
-		d.respondError(s, ic, "🛑 Command not implemented.")
+		d.respondError(r, "🛑 Command not implemented.")
 		return
 	}
-	inv := invocationFromDiscordgo(ic.ApplicationCommandData())
 	tokens, err = mapperFn(inv)
 	if err != nil {
-		d.respondError(s, ic, formatMapperError(err, ctx.Language, d.bundle))
+		d.respondError(r, formatMapperError(err, ctx.Language, d.bundle))
 		return
 	}
 
@@ -245,7 +267,7 @@ func (d *Dispatcher) HandleCommand(s *discordgo.Session, ic *discordgo.Interacti
 	}
 	cmd := d.registry.Lookup(runKey)
 	if cmd == nil {
-		d.respondError(s, ic, "🛑 Command not implemented.")
+		d.respondError(r, "🛑 Command not implemented.")
 		return
 	}
 	replies := bot.RunLocked(cmd, ctx, tokens)
@@ -255,7 +277,7 @@ func (d *Dispatcher) HandleCommand(s *discordgo.Session, ic *discordgo.Interacti
 		tr := d.bundle.For(ctx.Language)
 		replies = bot.ApplyMaintenanceSuffix(replies, d.deps.Dispatcher, tr.T("cmd.maintenance.active_suffix"))
 	}
-	if err := Send(s, ic, replies); err != nil {
+	if err := Send(r, d.dmClient(), c.UserID, replies); err != nil {
 		log.WithError(err).Warnf("slash: failed to send replies for /%s", invoked)
 	}
 }
@@ -276,12 +298,16 @@ func (d *Dispatcher) HandleCommand(s *discordgo.Session, ic *discordgo.Interacti
 //     UserStateLister.
 //  5. Respond with the choice list (always emit a response — empty
 //     choices is still a valid autocomplete reply).
-func (d *Dispatcher) HandleAutocomplete(s *discordgo.Session, ic *discordgo.InteractionCreate) {
-	if d == nil || ic == nil {
+func (d *Dispatcher) HandleAutocomplete(e *events.AutocompleteInteractionCreate) {
+	if d == nil || e == nil || e.Respond == nil {
 		return
 	}
+	i := e.AutocompleteInteraction
+	d.handleAutocomplete(d.responderFor(e.Respond, i), callerFrom(i), invocationFromDisgoAutocomplete(e.Data))
+}
 
-	inv := invocationFromDiscordgo(ic.ApplicationCommandData())
+// handleAutocomplete is HandleAutocomplete after the interaction has been read.
+func (d *Dispatcher) handleAutocomplete(r responder, c caller, inv slashopt.Invocation) {
 	if inv.Focused == "" {
 		return
 	}
@@ -291,7 +317,7 @@ func (d *Dispatcher) HandleAutocomplete(s *discordgo.Session, ic *discordgo.Inte
 	// language + the "registered?" bit, so the lightweight GetLite is enough
 	// here — buildContext (the dispatch path) takes the heavier Get because
 	// commands like /tracked also need HasArea / HasLocation.
-	userID := interactionUserID(ic)
+	userID := c.UserID
 	var human *store.HumanLite
 	if d.deps != nil && d.deps.Humans != nil && userID != "" {
 		human, _ = d.deps.Humans.GetLite(userID)
@@ -300,7 +326,7 @@ func (d *Dispatcher) HandleAutocomplete(s *discordgo.Session, ic *discordgo.Inte
 	if human != nil {
 		humanLang = human.Language
 	}
-	userLang := d.resolveLanguage(ic, humanLang)
+	userLang := d.resolveLanguage(c, humanLang)
 
 	// Resolve cmdKey from invoked name to check skip-registration list.
 	cmdKey := d.resolveCommandKey(cmdName)
@@ -308,12 +334,12 @@ func (d *Dispatcher) HandleAutocomplete(s *discordgo.Session, ic *discordgo.Inte
 	// Unregistered user → return empty choices (don't mislead with active
 	// suggestions they can't actually submit successfully).
 	if human == nil && !commandsSkippingRegistration[cmdKey] {
-		respondAutocomplete(s, ic, nil)
+		respondAutocomplete(r, nil)
 		return
 	}
 
 	choices := d.routeAutocomplete(inv, userID, userLang)
-	respondAutocomplete(s, ic, choicesToDiscordgo(choices))
+	respondAutocomplete(r, choicesToDisgo(choices))
 }
 
 // routeAutocomplete dispatches by (command, option) tuple. The plan's
@@ -581,14 +607,29 @@ func dtsTypeFor(cmd string) string {
 // Nil choices is a valid Discord autocomplete reply ("no suggestions"); we
 // pass it through unchanged so a legitimately empty result doesn't trigger
 // retries.
-func respondAutocomplete(s *discordgo.Session, ic *discordgo.InteractionCreate, choices []*discordgo.ApplicationCommandOptionChoice) {
-	if s == nil || ic == nil || ic.Interaction == nil {
+func respondAutocomplete(r responder, choices []discord.AutocompleteChoice) {
+	if r == nil {
 		return
 	}
-	_ = s.InteractionRespond(ic.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionApplicationCommandAutocompleteResult,
-		Data: &discordgo.InteractionResponseData{Choices: choices},
-	})
+	if choices == nil {
+		// Discord requires the choices key; an empty list means "no
+		// suggestions".
+		choices = []discord.AutocompleteChoice{}
+	}
+	_ = r.autocomplete(choices)
+}
+
+// choicesToDisgo converts Poracle autocomplete choices into disgo string
+// choices. nil stays nil.
+func choicesToDisgo(in []autocomplete.Choice) []discord.AutocompleteChoice {
+	if in == nil {
+		return nil
+	}
+	out := make([]discord.AutocompleteChoice, len(in))
+	for i, c := range in {
+		out[i] = discord.AutocompleteChoiceString{Name: c.Label, Value: c.Value}
+	}
+	return out
 }
 
 // commandAllowed checks command_security for the invoking user.
@@ -598,31 +639,30 @@ func respondAutocomplete(s *discordgo.Session, ic *discordgo.InteractionCreate, 
 // (commandSecurityName returns "") trivially passes; a command with an entry
 // requires the user's ID or one of their guild roles to be in the allow list.
 //
-// In DM-style interactions Discord doesn't populate ic.Member, so the
+// In DM-style interactions Discord doesn't populate member data, so the
 // dispatcher falls back to unioning the user's roles across every
 // configured guild — same approach the text bot uses for !commands sent
 // from a DM. Without that, role-gated command_security silently blocks
 // DM slash invocations even when the user holds the right role.
-func (d *Dispatcher) commandAllowed(ic *discordgo.InteractionCreate, cmdKey string, isAdmin bool) bool {
+func (d *Dispatcher) commandAllowed(c caller, cmdKey string, isAdmin bool) bool {
 	if isAdmin {
 		return true
 	}
-	userID := interactionUserID(ic)
-	return bot.CommandAllowed(d.cfgRoot, "discord", cmdKey, userID, d.lookupRoles(ic, userID))
+	return bot.CommandAllowed(d.cfgRoot, "discord", cmdKey, c.UserID, d.lookupRoles(c, c.UserID))
 }
 
 // lookupRoles returns the role IDs to evaluate the user against. Two
 // code paths:
 //
-//   - Guild interaction (ic.Member non-nil): use ic.Member.Roles —
+//   - Guild interaction (member data present): use the member's roles —
 //     Discord already populated them in the interaction payload — plus
 //     the guild's @everyone role (see discordroles.MemberRoleIDs).
 //   - DM interaction: union the user's roles across every guild in
 //     cfg.Discord.Guilds via discordroles.GetUserRoleIDs. Mirrors the
 //     text bot's fetchRoles DM branch and PoracleJS's getUserRoles.
-func (d *Dispatcher) lookupRoles(ic *discordgo.InteractionCreate, userID string) []string {
-	if ic != nil && ic.Member != nil {
-		return discordroles.MemberRoleIDs(ic.GuildID, ic.Member.Roles)
+func (d *Dispatcher) lookupRoles(c caller, userID string) []string {
+	if c.Member {
+		return discordroles.MemberRoleIDs(c.GuildID, c.MemberRoles)
 	}
 	if d.roles == nil || d.cfgRoot == nil || len(d.cfgRoot.Discord.Guilds) == 0 || userID == "" {
 		return nil
@@ -635,19 +675,17 @@ func (d *Dispatcher) lookupRoles(ic *discordgo.InteractionCreate, userID string)
 }
 
 // respondError edits the deferred ephemeral reply with an error message. Falls
-// back to FollowupMessageCreate if the edit fails (e.g. the interaction has
+// back to an ephemeral follow-up if the edit fails (e.g. the interaction has
 // already been responded to).
-func (d *Dispatcher) respondError(s *discordgo.Session, ic *discordgo.InteractionCreate, msg string) {
-	if s == nil || ic == nil || ic.Interaction == nil {
+func (d *Dispatcher) respondError(r responder, msg string) {
+	if r == nil {
 		return
 	}
-	if _, err := s.InteractionResponseEdit(ic.Interaction, &discordgo.WebhookEdit{
-		Content: &msg,
-	}); err != nil {
+	if err := r.editOriginal(discord.MessageUpdate{Content: &msg}); err != nil {
 		log.WithError(err).Debug("slash: respondError edit failed; trying followup")
-		if _, ferr := s.FollowupMessageCreate(ic.Interaction, true, &discordgo.WebhookParams{
+		if ferr := r.followup(discord.MessageCreate{
 			Content: msg,
-			Flags:   discordgo.MessageFlagsEphemeral,
+			Flags:   discord.MessageFlagEphemeral,
 		}); ferr != nil {
 			log.WithError(ferr).Warn("slash: respondError followup also failed")
 		}
@@ -736,26 +774,26 @@ func formatMapperError(err error, lang string, bundle *i18n.Bundle) string {
 // the location since there's nowhere to link to.
 //
 // Send failures are logged at WARN and don't block the dispatch.
-func (d *Dispatcher) logInvocation(s *discordgo.Session, ic *discordgo.InteractionCreate) {
-	if s == nil || ic == nil {
+func (d *Dispatcher) logInvocation(c caller, inv slashopt.Invocation) {
+	if d.rest == nil {
 		return
 	}
 	if d.cfgRoot == nil || d.cfgRoot.Discord.DmLogChannelID == "" {
 		return
 	}
-	user := ic.User
-	if user == nil && ic.Member != nil {
-		user = ic.Member.User
+	if c.UserID == "" {
+		return
 	}
-	if user == nil {
+	logChannel, ok := disgoutil.ParseID(d.cfgRoot.Discord.DmLogChannelID)
+	if !ok {
 		return
 	}
 	source := "DM"
-	if ic.GuildID != "" {
-		source = fmt.Sprintf("<#%s>", ic.ChannelID)
+	if c.GuildID != "" {
+		source = fmt.Sprintf("<#%s>", c.ChannelID)
 	}
-	logMsg := fmt.Sprintf("Slash from %s (%s) in %s: %s", user.Username, user.ID, source, formatInvocation(invocationFromDiscordgo(ic.ApplicationCommandData())))
-	sent, err := s.ChannelMessageSend(d.cfgRoot.Discord.DmLogChannelID, logMsg)
+	logMsg := fmt.Sprintf("Slash from %s (%s) in %s: %s", c.UserName, c.UserID, source, formatInvocation(inv))
+	sent, err := d.rest.CreateMessage(logChannel, discord.MessageCreate{Content: logMsg})
 	if err != nil {
 		log.WithError(err).Warn("slash: failed to post invocation log entry")
 		return
@@ -764,8 +802,9 @@ func (d *Dispatcher) logInvocation(s *discordgo.Session, ic *discordgo.Interacti
 		return
 	}
 	delay := time.Duration(d.cfgRoot.Discord.DmLogChannelDeletionTime) * time.Minute
-	go func(channelID, messageID string) {
+	restClient := d.rest
+	go func(channelID, messageID snowflake.ID) {
 		time.Sleep(delay)
-		s.ChannelMessageDelete(channelID, messageID) //nolint:errcheck
-	}(d.cfgRoot.Discord.DmLogChannelID, sent.ID)
+		_ = restClient.DeleteMessage(channelID, messageID)
+	}(logChannel, sent.ID)
 }

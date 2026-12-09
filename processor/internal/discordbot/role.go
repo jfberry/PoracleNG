@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
 	"github.com/disgoorg/disgo/discord"
 	log "github.com/sirupsen/logrus"
 
@@ -17,7 +16,7 @@ import (
 // userRe matches user<id>, user:id, or userid (case-insensitive).
 var userRe = regexp.MustCompile(`(?i)^user[:<]?(\S+?)>?$`)
 
-func (b *Bot) handleRole(m *discordgo.MessageCreate, args []string) {
+func (b *Bot) handleRole(m *message, args []string) {
 	isDM := m.GuildID == ""
 	isAdmin := bot.IsAdmin(b.Cfg, "discord", m.Author.ID)
 
@@ -89,7 +88,7 @@ func (b *Bot) handleRole(m *discordgo.MessageCreate, args []string) {
 	}
 }
 
-func (b *Bot) handleRoleList(m *discordgo.MessageCreate,
+func (b *Bot) handleRoleList(m *message,
 	targetID string, roleSubMap map[string]config.RoleSubscriptionEntry,
 	tr interface {
 		T(string) string
@@ -161,7 +160,7 @@ func (b *Bot) handleRoleList(m *discordgo.MessageCreate,
 	_, _ = b.sendText(targetChannel, text)
 }
 
-func (b *Bot) handleRoleToggle(m *discordgo.MessageCreate,
+func (b *Bot) handleRoleToggle(m *message,
 	targetID string, roleArgs []string,
 	roleSubMap map[string]config.RoleSubscriptionEntry,
 	tr interface {

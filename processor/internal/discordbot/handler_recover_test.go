@@ -1,57 +1,83 @@
 package discordbot
 
 import (
-	"encoding/json"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	disgobot "github.com/disgoorg/disgo/bot"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/events"
+	"github.com/disgoorg/snowflake/v2"
 )
 
 func TestRecoverHandlerSwallowsPanic(t *testing.T) {
 	called := false
-	h := recoverHandler("TEST", func(_ *discordgo.Session, _ *discordgo.MessageCreate) {
+	h := recoverHandler("TEST", func(_ *events.MessageCreate) {
 		called = true
 		panic("boom")
 	})
-	h(nil, &discordgo.MessageCreate{}) // must not panic
+	h(&events.MessageCreate{}) // must not panic
 	if !called {
 		t.Fatal("wrapped handler was not called")
 	}
 }
 
-// A message discordgo could not decode used to arrive with a nil Author and
-// crash onMessageCreate (unknown component type 20, Dec 2026).
-func TestOnMessageCreateIgnoresUndecodedMessage(t *testing.T) {
+// Events that arrive empty (no payload, or before READY) are ignored
+// without a panic.
+func TestOnMessageCreateIgnoresEmptyMessage(t *testing.T) {
 	b := &Bot{}
-	s := &discordgo.Session{State: discordgo.NewState()}
-	s.State.User = &discordgo.User{ID: "bot"}
+	b.onMessageCreate(nil)
+	b.onMessageCreate(&events.MessageCreate{})
+	b.onMessageCreate(&events.MessageCreate{GenericMessage: &events.GenericMessage{}})
 
-	b.onMessageCreate(s, &discordgo.MessageCreate{})
-	b.onMessageCreate(s, &discordgo.MessageCreate{Message: &discordgo.Message{}})
-	b.onMessageCreate(&discordgo.Session{}, &discordgo.MessageCreate{
-		Message: &discordgo.Message{Author: &discordgo.User{ID: "u"}},
-	})
+	// Before READY there is no bot user to compare authors against.
+	c := testCaches()
+	b = &Bot{client: &disgobot.Client{Caches: c}}
+	b.onMessageCreate(&events.MessageCreate{GenericMessage: &events.GenericMessage{
+		Message: discord.Message{ID: 1, Author: discord.User{ID: 3}, Content: "!tracked"},
+	}})
 }
 
-func TestOnInteractionCreateIgnoresUndecodedInteraction(t *testing.T) {
+func TestOnInteractionsIgnoreEmptyEvents(t *testing.T) {
 	b := &Bot{}
-	b.onInteractionCreate(nil, &discordgo.InteractionCreate{})
-	b.onInteractionCreate(nil, nil)
+	b.onApplicationCommand(nil)
+	b.onAutocomplete(nil)
+	b.onComponentInteraction(nil)
+	b.onComponentInteraction(&events.ComponentInteractionCreate{})
 }
 
-// The jfberry/discordgo fork decodes unknown component types instead of
-// failing the whole message, so the author still comes through.
-func TestUnknownComponentTypeStillDecodesMessage(t *testing.T) {
-	var m discordgo.MessageCreate
-	err := json.Unmarshal([]byte(`{
-		"id":"1","channel_id":"2","content":"!tracked",
-		"author":{"id":"3","username":"someone"},
-		"components":[{"type":20,"id":1},{"type":1,"components":[{"type":20}]}]
-	}`), &m)
-	if err != nil {
-		t.Fatalf("unmarshal: %v", err)
+// The delete and member listeners tolerate empty events.
+func TestGuildListenersIgnoreEmptyEvents(t *testing.T) {
+	b := &Bot{}
+	b.onChannelDelete(nil)
+	b.onChannelDelete(&events.GuildChannelDelete{})
+	b.onThreadDelete(nil)
+	b.onThreadDelete(&events.ThreadDelete{})
+	b.onGuildMemberUpdate(nil)
+	b.onGuildMemberUpdate(&events.GuildMemberUpdate{})
+	b.onGuildMemberRemove(nil)
+	b.onGuildMemberRemove(&events.GuildMemberLeave{})
+}
+
+// messageFromEvent carries the IDs, content and author across, and a guild
+// message keeps its guild.
+func TestMessageFromEvent(t *testing.T) {
+	guild := snowflake.ID(5)
+	m := messageFromEvent(&events.MessageCreate{GenericMessage: &events.GenericMessage{
+		MessageID: 1,
+		ChannelID: 2,
+		GuildID:   &guild,
+		Message:   discord.Message{ID: 1, Content: "!tracked", Author: discord.User{ID: 3, Username: "someone", Bot: true}},
+	}})
+	want := message{ID: "1", ChannelID: "2", GuildID: "5", Content: "!tracked",
+		Author: &messageAuthor{ID: "3", Username: "someone", Bot: true}}
+	if m == nil || m.ID != want.ID || m.ChannelID != want.ChannelID || m.GuildID != want.GuildID ||
+		m.Content != want.Content || *m.Author != *want.Author {
+		t.Errorf("message = %+v (author %+v)", m, m.Author)
 	}
-	if m.Message == nil || m.Author == nil || m.Author.ID != "3" || m.Content != "!tracked" {
-		t.Fatalf("message not decoded: %#v", m.Message)
+	dm := messageFromEvent(&events.MessageCreate{GenericMessage: &events.GenericMessage{
+		ChannelID: 2, Message: discord.Message{ID: 1, Author: discord.User{ID: 3}},
+	}})
+	if dm.GuildID != "" {
+		t.Errorf("DM guild = %q, want empty", dm.GuildID)
 	}
 }

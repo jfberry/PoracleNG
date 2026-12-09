@@ -86,3 +86,29 @@ func TestGetAllChannelIDs_FiltersTypes(t *testing.T) {
 		t.Errorf("ids=%v want %v", ids, want)
 	}
 }
+
+type namerClient struct {
+	Client
+	cached map[string]string
+	calls  int
+}
+
+func (n *namerClient) CachedGuildName(id string) (string, bool) {
+	name, ok := n.cached[id]
+	return name, ok
+}
+
+func (n *namerClient) Guild(id string) (*Guild, error) {
+	n.calls++
+	return &Guild{ID: id, Name: "rest-" + id}, nil
+}
+
+func TestGuildName_PrefersCache(t *testing.T) {
+	c := &namerClient{cached: map[string]string{"1": "cached"}}
+	if name, err := GuildName(c, "1"); err != nil || name != "cached" || c.calls != 0 {
+		t.Errorf("cached guild: %q, %v, %d REST calls", name, err, c.calls)
+	}
+	if name, err := GuildName(c, "2"); err != nil || name != "rest-2" || c.calls != 1 {
+		t.Errorf("uncached guild: %q, %v, %d REST calls", name, err, c.calls)
+	}
+}

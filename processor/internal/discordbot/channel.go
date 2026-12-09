@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
@@ -29,7 +28,7 @@ var (
 	webhookURLRe = regexp.MustCompile(`(?i)https?://[-A-Z0-9+&@#/%=~_|$?!:,.]*[-A-Z0-9+&@#/%=~_|$]`)
 )
 
-func (b *Bot) handleChannel(m *discordgo.MessageCreate, args []string) {
+func (b *Bot) handleChannel(m *message, args []string) {
 	if !bot.IsAdmin(b.Cfg, "discord", m.Author.ID) {
 		_ = b.react(m.ChannelID, m.ID, "🙅")
 		return
@@ -103,7 +102,7 @@ func parseChannelArgs(args []string, fences []geofence.Fence) (webhookName, area
 	return webhookName, areaName, language
 }
 
-func (b *Bot) handleChannelAdd(m *discordgo.MessageCreate, isDM bool, webhookName, webhookURL, areaName, language string, tr interface {
+func (b *Bot) handleChannelAdd(m *message, isDM bool, webhookName, webhookURL, areaName, language string, tr interface {
 	T(string) string
 	Tf(string, ...any) string
 }) {
@@ -193,7 +192,7 @@ func (b *Bot) handleChannelAdd(m *discordgo.MessageCreate, isDM bool, webhookNam
 	}
 }
 
-func (b *Bot) handleChannelRemove(m *discordgo.MessageCreate, isDM bool, webhookName string, tr interface {
+func (b *Bot) handleChannelRemove(m *message, isDM bool, webhookName string, tr interface {
 	T(string) string
 	Tf(string, ...any) string
 }) {

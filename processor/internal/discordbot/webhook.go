@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
 	"github.com/disgoorg/disgo/discord"
 	log "github.com/sirupsen/logrus"
 
@@ -71,7 +70,7 @@ func (b *Bot) dmText(userID, text string) {
 	}
 }
 
-func (b *Bot) handleWebhook(m *discordgo.MessageCreate, args []string) {
+func (b *Bot) handleWebhook(m *message, args []string) {
 	if !bot.IsAdmin(b.Cfg, "discord", m.Author.ID) {
 		_ = b.react(m.ChannelID, m.ID, "🙅")
 		return
@@ -120,7 +119,7 @@ func (b *Bot) handleWebhook(m *discordgo.MessageCreate, args []string) {
 	}
 }
 
-func (b *Bot) handleWebhookList(m *discordgo.MessageCreate) {
+func (b *Bot) handleWebhookList(m *message) {
 	ch, _ := b.fetchChannel(m.ChannelID)
 	channelName := m.ChannelID
 	channelType := "text"
@@ -166,7 +165,7 @@ func (b *Bot) handleWebhookList(m *discordgo.MessageCreate) {
 	_, _ = b.sendText(m.ChannelID, "Webhook list sent to your DMs")
 }
 
-func (b *Bot) handleWebhookCreate(m *discordgo.MessageCreate, name string) {
+func (b *Bot) handleWebhookCreate(m *message, name string) {
 	if name == "" {
 		name = bot.PoracleWebhookName
 	}
@@ -204,7 +203,7 @@ func (b *Bot) handleWebhookCreate(m *discordgo.MessageCreate, name string) {
 	_, _ = b.sendText(dmCh, fmt.Sprintf("I created a new webhook %s %s", wh.Name(), url))
 }
 
-func (b *Bot) handleWebhookAdd(m *discordgo.MessageCreate, name string) {
+func (b *Bot) handleWebhookAdd(m *message, name string) {
 	// Check if channel is already registered as bot-controlled
 	existing, _ := b.Humans.Get(m.ChannelID)
 	if existing != nil {
@@ -299,7 +298,7 @@ func (b *Bot) handleWebhookAdd(m *discordgo.MessageCreate, name string) {
 	}
 }
 
-func (b *Bot) handleWebhookRemove(m *discordgo.MessageCreate, name string) {
+func (b *Bot) handleWebhookRemove(m *message, name string) {
 	// Check if channel is registered as bot-controlled
 	existing, _ := b.Humans.Get(m.ChannelID)
 	if existing != nil {

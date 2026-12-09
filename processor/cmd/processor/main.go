@@ -1164,12 +1164,9 @@ func main() {
 				if shutdownCtx.Err() != nil {
 					return
 				}
-				// Preserve split-bot mode's fatal handling for permanent
-				// configuration errors; single-bot mode can still deliver alerts.
-				if cfg.Discord.CommandToken != "" {
-					log.Fatalf("Discord command_token failed to start the gateway bot: %v — fix the token or unset [discord] command_token to fall back to single-bot operation", err)
-				}
-				log.Warnf("Discord bot failed to start: %v", err)
+				// Split-bot mode is fatal on a permanent failure; single-bot
+				// mode can still deliver alerts.
+				discordbot.ReportStartupError(err, cfg.Discord.CommandToken != "", log.Fatalf, log.Warnf)
 				return
 			}
 			if shutdownCtx.Err() != nil {

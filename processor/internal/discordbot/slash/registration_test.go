@@ -1,6 +1,7 @@
 package slash
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/disgoorg/disgo/discord"
@@ -85,15 +86,16 @@ func TestSyncGuilds(t *testing.T) {
 }
 
 // An application or guild id that doesn't parse as a snowflake must never be
-// registered under (it would become id 0); the scope is skipped instead.
+// registered under (it would become id 0); the scope is skipped instead, and
+// an unparseable application id is reported as ErrSlashNotConfigured.
 func TestSyncSkipsUnparseableIDs(t *testing.T) {
 	for _, appID := range []string{"", "0", "-5", "app123", "99999999999999999999999"} {
 		d := NewDispatcher(Config{Enabled: true, Global: true})
 		d.appID = appID
 		fs := &fakeSession{}
 		d.commandsAPI = fs
-		if err := d.SyncCommands(); err != nil {
-			t.Errorf("appID %q: unexpected error %v", appID, err)
+		if err := d.SyncCommands(); !errors.Is(err, ErrSlashNotConfigured) {
+			t.Errorf("appID %q: err = %v, want ErrSlashNotConfigured", appID, err)
 		}
 		if len(fs.called) != 0 {
 			t.Errorf("appID %q: expected no registration, got %v", appID, fs.called)
@@ -140,5 +142,28 @@ func TestClearSendsEmptyArray(t *testing.T) {
 	}
 	if len(fs.called) != 3 {
 		t.Errorf("unparseable guild must not be cleared, calls = %v", fs.called)
+	}
+}
+
+// An application ID that is not a snowflake makes no request and returns an
+// error wrapping ErrSlashNotConfigured, so !pa slash reports it instead of
+// claiming success.
+func TestInvalidAppIDReturnsNotConfigured(t *testing.T) {
+	d := NewDispatcher(Config{Enabled: true, Global: true, Guilds: []string{"111"}})
+	d.appID = "not-a-snowflake"
+	fs := &fakeSession{}
+	d.commandsAPI = fs
+	for name, fn := range map[string]func() error{
+		"SyncCommands":        d.SyncCommands,
+		"ClearGlobalCommands": d.ClearGlobalCommands,
+		"ClearGuildCommands":  d.ClearGuildCommands,
+	} {
+		err := fn()
+		if !errors.Is(err, ErrSlashNotConfigured) {
+			t.Errorf("%s: err = %v, want ErrSlashNotConfigured", name, err)
+		}
+	}
+	if len(fs.called) != 0 {
+		t.Errorf("requests made with an invalid app ID: %v", fs.called)
 	}
 }

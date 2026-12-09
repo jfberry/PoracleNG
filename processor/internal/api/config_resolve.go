@@ -193,10 +193,7 @@ func resolveDiscordRole(deps ResolveDeps, id string) map[string]any {
 			}
 			for _, r := range roles {
 				if r.ID == id {
-					guildName := ""
-					if g, err := deps.Discord.Guild(guildID); err == nil {
-						guildName = g.Name
-					}
+					guildName, _ := discordroles.GuildName(deps.Discord, guildID)
 					return map[string]any{
 						"name":    r.Name,
 						"guild":   guildName,
@@ -220,8 +217,8 @@ func resolveDiscordChannel(deps ResolveDeps, id string) map[string]any {
 			"type": channelTypeName(ch.Type),
 		}
 		if ch.GuildID != "" {
-			if g, err := deps.Discord.Guild(ch.GuildID); err == nil {
-				result["guild"] = g.Name
+			if name, err := discordroles.GuildName(deps.Discord, ch.GuildID); err == nil {
+				result["guild"] = name
 				result["guildId"] = ch.GuildID
 			}
 		}
@@ -236,11 +233,11 @@ func resolveDiscordChannel(deps ResolveDeps, id string) map[string]any {
 
 func resolveDiscordGuild(deps ResolveDeps, id string) map[string]any {
 	return cachedResolve(deps, "discord:guild:"+id, func() map[string]any {
-		g, err := deps.Discord.Guild(id)
+		name, err := discordroles.GuildName(deps.Discord, id)
 		if err != nil {
 			return nil
 		}
-		return map[string]any{"name": g.Name}
+		return map[string]any{"name": name}
 	})
 }
 

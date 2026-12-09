@@ -1,36 +1,41 @@
 package discordbot
 
 import (
-	"github.com/bwmarrin/discordgo"
+	"errors"
+
+	"github.com/pokemon/poracleng/processor/internal/discordroles"
 )
+
+// errChannelNotCached is a cache miss in stateChannel.
+var errChannelNotCached = errors.New("channel not cached")
 
 // channelLookup is what channelAncestors needs: the gateway cache first, the
 // REST API as a fallback.
 type channelLookup interface {
-	stateChannel(id string) (*discordgo.Channel, error)
-	apiChannel(id string) (*discordgo.Channel, error)
+	stateChannel(id string) (*discordroles.Channel, error)
+	apiChannel(id string) (*discordroles.Channel, error)
 }
 
 type sessionChannels struct {
 	b *Bot
 }
 
-func (c sessionChannels) stateChannel(id string) (*discordgo.Channel, error) {
+func (c sessionChannels) stateChannel(id string) (*discordroles.Channel, error) {
 	ch, ok := c.b.cachedChannel(id)
 	if !ok {
-		return nil, discordgo.ErrStateNotFound
+		return nil, errChannelNotCached
 	}
-	return &discordgo.Channel{ID: ch.ID, ParentID: ch.ParentID}, nil
+	return &discordroles.Channel{ID: ch.ID, ParentID: ch.ParentID}, nil
 }
 
 // apiChannel reads the channel over disgo REST. An ID that is not a snowflake
 // fails with errUnknownID and no request, so the walk stops there.
-func (c sessionChannels) apiChannel(id string) (*discordgo.Channel, error) {
+func (c sessionChannels) apiChannel(id string) (*discordroles.Channel, error) {
 	ch, err := c.b.fetchChannel(id)
 	if err != nil {
 		return nil, err
 	}
-	return &discordgo.Channel{ID: ch.ID, ParentID: ch.ParentID}, nil
+	return &discordroles.Channel{ID: ch.ID, ParentID: ch.ParentID}, nil
 }
 
 // channelAncestors returns the IDs above a guild channel that delegated
@@ -61,7 +66,7 @@ func ancestorsVia(l channelLookup, channelID string) []string {
 	return out
 }
 
-func lookupChannel(l channelLookup, id string) *discordgo.Channel {
+func lookupChannel(l channelLookup, id string) *discordroles.Channel {
 	if ch, err := l.stateChannel(id); err == nil && ch != nil {
 		return ch
 	}

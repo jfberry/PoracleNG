@@ -2,18 +2,26 @@ package discordbot
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/gateway"
+	"github.com/disgoorg/disgo/rest"
 	"github.com/gorilla/websocket"
+
+	"github.com/pokemon/poracleng/processor/internal/bot"
+	"github.com/pokemon/poracleng/processor/internal/config"
 )
 
 func TestOpenWithRetryRecoversAtOneMinuteIntervals(t *testing.T) {
@@ -26,7 +34,7 @@ func TestOpenWithRetryRecoversAtOneMinuteIntervals(t *testing.T) {
 			case 1:
 				return &net.DNSError{Name: "discord.com", IsTemporary: true}
 			case 2:
-				return &discordgo.RESTError{Response: &http.Response{StatusCode: http.StatusServiceUnavailable}}
+				return &rest.Error{Response: &http.Response{StatusCode: http.StatusServiceUnavailable}}
 			default:
 				return nil
 			}
@@ -102,7 +110,7 @@ func TestOpenWithRetryStopsOnPermanentFailure(t *testing.T) {
 		defer cancel()
 		start := time.Now()
 		attempts := 0
-		permanentErr := fmt.Errorf("gateway: %w", discordgo.ErrUnauthorized)
+		permanentErr := fmt.Errorf("gateway: %w", &websocket.CloseError{Code: 4004})
 		err := openWithRetry(ctx, func() error {
 			attempts++
 			if attempts == 1 {
@@ -125,14 +133,19 @@ func TestRetryableGatewayError(t *testing.T) {
 		{"DNS not ready", &net.DNSError{Name: "discord.com", IsTemporary: true}, true},
 		{"connection refused", &net.OpError{Op: "dial", Err: errors.New("connection refused")}, true},
 		{"connection closed", io.EOF, true},
-		{"rate limited", &discordgo.RESTError{Response: &http.Response{StatusCode: http.StatusTooManyRequests}}, true},
-		{"server unavailable", &discordgo.RESTError{Response: &http.Response{StatusCode: http.StatusServiceUnavailable}}, true},
-		{"REST error without response", &discordgo.RESTError{}, true},
-		{"unauthorized", discordgo.ErrUnauthorized, false},
-		{"REST unauthorized", &discordgo.RESTError{Response: &http.Response{StatusCode: http.StatusUnauthorized}}, false},
-		{"REST forbidden", &discordgo.RESTError{Response: &http.Response{StatusCode: http.StatusForbidden}}, false},
-		{"invalid shard", discordgo.ErrWSShardBounds, false},
-		{"already connected", discordgo.ErrWSAlreadyOpen, false},
+		{"rate limited", &rest.Error{Response: &http.Response{StatusCode: http.StatusTooManyRequests}}, true},
+		{"server unavailable", &rest.Error{Response: &http.Response{StatusCode: http.StatusServiceUnavailable}}, true},
+		{"REST error without response", &rest.Error{}, true},
+		{"no token", discord.ErrNoBotToken, false},
+		{"malformed token", discord.ErrInvalidBotToken, false},
+		{"REST unauthorized", &rest.Error{Response: &http.Response{StatusCode: http.StatusUnauthorized}}, false},
+		{"REST forbidden", &rest.Error{Response: &http.Response{StatusCode: http.StatusForbidden}}, false},
+		{"already connected", discord.ErrGatewayAlreadyConnected, false},
+		{"undecodable payload", discord.ErrGatewayPayload, false},
+		{"token does not decode", &clientBuildError{err: base64.CorruptInputError(3)}, false},
+		{"token ID not a number", &clientBuildError{err: &strconv.NumError{Func: "ParseUint", Num: "x", Err: strconv.ErrSyntax}}, false},
+		{"gateway lookup network error", &clientBuildError{err: &net.OpError{Op: "dial", Err: errors.New("connection refused")}}, true},
+		{"gateway lookup 5xx", &clientBuildError{err: &rest.Error{Response: &http.Response{StatusCode: http.StatusBadGateway}}}, true},
 		{"gateway unknown error", &websocket.CloseError{Code: 4000}, true},
 		{"gateway session expired", &websocket.CloseError{Code: 4009}, true},
 	}
@@ -151,5 +164,65 @@ func TestRetryableGatewayError(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestStartup_SplitBotBadTokenFatal: a token that can't be used fails New
+// without retrying (no network: the token doesn't decode), and the startup
+// failure is fatal in split-bot mode and only a warning in single-bot mode.
+func TestStartup_SplitBotBadTokenFatal(t *testing.T) {
+	cfg := &config.Config{BaseDir: t.TempDir()}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	b, err := New(ctx, Config{Token: "not.a.token", BotDeps: bot.BotDeps{Cfg: cfg}})
+	if err == nil || b != nil {
+		t.Fatalf("New = %v, %v; want an error", b, err)
+	}
+	if retryableGatewayError(err) {
+		t.Errorf("bad token classified as retryable: %v", err)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Errorf("New took %s; a bad token must not be retried", time.Since(start))
+	}
+
+	for _, tc := range []struct {
+		split     bool
+		wantFatal bool
+	}{{true, true}, {false, false}} {
+		var fatal, warn []string
+		ReportStartupError(err, tc.split,
+			func(f string, a ...any) { fatal = append(fatal, fmt.Sprintf(f, a...)) },
+			func(f string, a ...any) { warn = append(warn, fmt.Sprintf(f, a...)) })
+		if tc.wantFatal && (len(fatal) != 1 || len(warn) != 0 || !strings.Contains(fatal[0], "command_token")) {
+			t.Errorf("split-bot: fatal=%v warn=%v, want one fatal", fatal, warn)
+		}
+		if !tc.wantFatal && (len(fatal) != 0 || len(warn) != 1) {
+			t.Errorf("single-bot: fatal=%v warn=%v, want one warning", fatal, warn)
+		}
+	}
+}
+
+// TestIntents_IncludeGuilds: the gateway New builds asks for GUILDS plus the
+// five intents the discordgo bot used.
+func TestIntents_IncludeGuilds(t *testing.T) {
+	g := gateway.New("token", nil, nil, gatewayConfigOpts()...)
+	want := []gateway.Intents{
+		gateway.IntentGuilds,
+		gateway.IntentGuildMessages,
+		gateway.IntentDirectMessages,
+		gateway.IntentGuildMembers,
+		gateway.IntentMessageContent,
+		gateway.IntentGuildMessageReactions,
+	}
+	got := g.Intents()
+	for _, i := range want {
+		if !got.Has(i) {
+			t.Errorf("intents %d missing %d", got, i)
+		}
+	}
+	if got != gateway.IntentsNone.Add(want...) {
+		t.Errorf("intents = %d, want exactly %d", got, gateway.IntentsNone.Add(want...))
 	}
 }
