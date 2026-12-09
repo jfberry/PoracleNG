@@ -24,6 +24,7 @@ import (
 	"github.com/disgoorg/snowflake/v2"
 	log "github.com/sirupsen/logrus"
 
+	"github.com/pokemon/poracleng/processor"
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/bot/commands"
 	"github.com/pokemon/poracleng/processor/internal/delivery"
@@ -100,6 +101,11 @@ type Config struct {
 	ClearGuildSlash bool
 }
 
+// restUserAgent is the User-Agent on every REST request, in the format
+// Discord asks bots to use. newRESTClient builds the client itself, so
+// disgo's bot config (which would set its own) never runs.
+var restUserAgent = "DiscordBot (https://github.com/jfberry/PoracleNG, " + processor.Version + ")"
+
 // newRESTClient builds the disgo REST client. It performs no I/O. Its
 // transport retries a 502 on idempotent requests (retry502Transport); the
 // 20s timeout is disgo's default.
@@ -110,7 +116,8 @@ func newRESTClient(token string) rest.Rest {
 	}
 	return rest.New(rest.NewClient(token,
 		rest.WithLogger(disgoutil.NewSlogLogger()),
-		rest.WithHTTPClient(httpClient)))
+		rest.WithHTTPClient(httpClient),
+		rest.WithUserAgent(restUserAgent)))
 }
 
 // gatewayIntents are the gateway intents the bot asks for. GUILDS was added
