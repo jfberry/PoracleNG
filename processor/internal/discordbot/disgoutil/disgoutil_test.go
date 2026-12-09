@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"testing"
 
 	"github.com/disgoorg/disgo/rest"
@@ -41,6 +42,22 @@ func TestRESTErrorCode(t *testing.T) {
 		t.Errorf("wrapped got %d", got)
 	}
 	if got := RESTErrorCode(nil); got != 0 {
+		t.Errorf("nil got %d", got)
+	}
+}
+
+func TestRESTStatus(t *testing.T) {
+	e := &rest.Error{Code: 10003, Response: &http.Response{StatusCode: 404}}
+	if got := RESTStatus(fmt.Errorf("wrap: %w", e)); got != 404 {
+		t.Errorf("wrapped got %d", got)
+	}
+	if got := RESTStatus(&rest.Error{Code: 10003}); got != 0 {
+		t.Errorf("no response got %d", got)
+	}
+	if got := RESTStatus(errors.New("x")); got != 0 {
+		t.Errorf("plain error got %d", got)
+	}
+	if got := RESTStatus(nil); got != 0 {
 		t.Errorf("nil got %d", got)
 	}
 }
