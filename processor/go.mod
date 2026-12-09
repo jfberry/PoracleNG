@@ -74,3 +74,7 @@ require (
 )
 
 replace github.com/mailgun/raymond/v2 => github.com/jfberry/raymond/v2 v2.0.49-0.20261020101040-3ed90f20eba2
+
+// Fork of the unmaintained discordgo with fixes we need (unknown component
+// types, upstream #1683 / PR #1725). Remove when the disgo port lands.
+replace github.com/bwmarrin/discordgo => github.com/jfberry/discordgo v0.29.1-poracle.1

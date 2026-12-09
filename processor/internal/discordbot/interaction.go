@@ -16,6 +16,10 @@ import (
 // thread-join handler (the only component-driven flow Poracle owns
 // today). Other interaction types are ignored.
 func (b *Bot) onInteractionCreate(s *discordgo.Session, ic *discordgo.InteractionCreate) {
+	// An interaction discordgo failed to decode can arrive empty.
+	if ic == nil || ic.Interaction == nil {
+		return
+	}
 	switch ic.Type {
 	case discordgo.InteractionApplicationCommand:
 		if b.slash != nil {
