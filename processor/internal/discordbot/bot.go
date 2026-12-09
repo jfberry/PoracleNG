@@ -6,7 +6,6 @@ package discordbot
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -33,7 +32,9 @@ import (
 	"github.com/pokemon/poracleng/processor/internal/discordbot/slash"
 	"github.com/pokemon/poracleng/processor/internal/discordroles"
 	"github.com/pokemon/poracleng/processor/internal/geofence"
+	"github.com/pokemon/poracleng/processor/internal/humanlock"
 	"github.com/pokemon/poracleng/processor/internal/nlp"
+	"github.com/pokemon/poracleng/processor/internal/store"
 )
 
 // slashCachePath returns the on-disk fingerprint cache location for the
@@ -68,9 +69,6 @@ type Bot struct {
 	// applied to the gateway cache. See onReady.
 	readyCh   chan struct{}
 	readyOnce sync.Once
-
-	// db, when set, replaces b.DB for the delete handlers (test seam).
-	db execer
 
 	// clickCooldown tracks per-(user, message, button) click times so
 	// repeated clicks within 5 seconds get a "slow down" reply instead
@@ -1090,7 +1088,7 @@ func (b *Bot) onThreadDelete(e *events.ThreadDelete) {
 	if e.Thread.ID() != 0 {
 		name = e.Thread.Name()
 	}
-	disableDeletedTarget(b.dbExecer(), b.PostAdminNotice, "discord:thread", "thread", disgoutil.IDString(e.ThreadID), name)
+	disableDeletedTarget(b.Humans, b.ReloadFunc, b.PostAdminNotice, "discord:thread", "thread", disgoutil.IDString(e.ThreadID), name)
 }
 
 // onChannelDelete is called when a Discord channel is deleted (GUILDS
@@ -1105,40 +1103,38 @@ func (b *Bot) onChannelDelete(e *events.GuildChannelDelete) {
 	if e.Channel != nil {
 		name = e.Channel.Name()
 	}
-	disableDeletedTarget(b.dbExecer(), b.PostAdminNotice, "discord:channel", "channel", disgoutil.IDString(e.ChannelID), name)
-}
-
-// execer is the part of *sql.DB disableDeletedTarget needs.
-type execer interface {
-	Exec(query string, args ...any) (sql.Result, error)
-}
-
-// dbExecer returns b.DB as an execer, or a nil interface when there is no DB.
-func (b *Bot) dbExecer() execer {
-	if b.db != nil {
-		return b.db
-	}
-	if b.DB == nil {
-		return nil
-	}
-	return b.DB
+	disableDeletedTarget(b.Humans, b.ReloadFunc, b.PostAdminNotice, "discord:channel", "channel", disgoutil.IDString(e.ChannelID), name)
 }
 
 // disableDeletedTarget admin-disables the humans row of a deleted channel or
-// thread (humanType "discord:channel" or "discord:thread") and, when a row
-// was registered, posts an admin notice naming it.
-func disableDeletedTarget(db execer, notice func(string), humanType, kind, id, name string) {
-	if db == nil {
+// thread when it is registered with exactly humanType ("discord:channel" or
+// "discord:thread"; never a user), as SyncDiscordChannels does: under the
+// per-human lock and through the HumanStore. It then triggers the debounced
+// state reload, so the matcher stops targeting the row, and posts an admin
+// notice naming it.
+func disableDeletedTarget(humans store.HumanStore, reload func(), notice func(string), humanType, kind, id, name string) {
+	if humans == nil {
 		return
 	}
-	res, err := db.Exec(
-		`UPDATE humans SET admin_disable = 1, disabled_date = NOW() WHERE id = ? AND type = ?`,
-		id, humanType)
+	disabled, err := func() (bool, error) {
+		defer humanlock.Lock(id)()
+		h, err := humans.GetLite(id)
+		if err != nil || h == nil || h.Type != humanType {
+			return false, err
+		}
+		return true, humans.SetAdminDisable(id, true)
+	}()
 	if err != nil {
 		log.Warnf("discord bot: disable deleted %s %s: %v", kind, id, err)
 		return
 	}
-	if rows, _ := res.RowsAffected(); rows > 0 && notice != nil {
+	if !disabled {
+		return
+	}
+	if reload != nil {
+		reload()
+	}
+	if notice != nil {
 		notice(fmt.Sprintf(
 			":wastebasket: Discord %s `%s` (`%s`) was deleted — auto-disabled the registered tracking row.",
 			kind, name, id,

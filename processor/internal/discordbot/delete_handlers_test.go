@@ -1,11 +1,11 @@
 package discordbot
 
 import (
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/events"
@@ -13,90 +13,136 @@ import (
 	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/pokemon/poracleng/processor/internal/config"
+	"github.com/pokemon/poracleng/processor/internal/humanlock"
+	"github.com/pokemon/poracleng/processor/internal/store"
 )
 
-// fakeExecer records Exec calls and reports rows rows affected.
-type fakeExecer struct {
-	queries []string
-	args    [][]any
-	rows    int64
-	err     error
+// lockCheckingStore wraps the mock store. SetAdminDisable records whether
+// the per-human lock was held at the time, and can be made to fail.
+type lockCheckingStore struct {
+	*store.MockHumanStore
+	disableErr  error
+	lockHeld    []bool
+	disabledIDs []string
 }
 
-func (f *fakeExecer) Exec(query string, args ...any) (sql.Result, error) {
-	f.queries = append(f.queries, query)
-	f.args = append(f.args, args)
-	if f.err != nil {
-		return nil, f.err
+func (s *lockCheckingStore) SetAdminDisable(id string, disable bool) error {
+	acquired := make(chan struct{})
+	go func() {
+		unlock := humanlock.Lock(id)
+		close(acquired)
+		unlock()
+	}()
+	select {
+	case <-acquired:
+		s.lockHeld = append(s.lockHeld, false)
+	case <-time.After(50 * time.Millisecond):
+		s.lockHeld = append(s.lockHeld, true)
 	}
-	return fakeResult(f.rows), nil
+	if s.disableErr != nil {
+		return s.disableErr
+	}
+	s.disabledIDs = append(s.disabledIDs, id)
+	return s.MockHumanStore.SetAdminDisable(id, disable)
 }
 
-type fakeResult int64
+func newDeleteStore(humans ...*store.Human) *lockCheckingStore {
+	m := store.NewMockHumanStore()
+	for _, h := range humans {
+		m.AddHuman(h)
+	}
+	return &lockCheckingStore{MockHumanStore: m}
+}
 
-func (r fakeResult) LastInsertId() (int64, error) { return 0, nil }
-func (r fakeResult) RowsAffected() (int64, error) { return int64(r), nil }
-
-// TestOnChannelDelete_DisablesRegistered: a deleted channel admin-disables
-// its discord:channel row and posts an admin notice; a deleted thread does
-// the same for its discord:thread row. No notice when nothing was
-// registered, and none on a DB error.
-func TestOnChannelDelete_DisablesRegistered(t *testing.T) {
-	for _, tc := range []struct{ humanType, kind string }{
-		{"discord:channel", "channel"},
-		{"discord:thread", "thread"},
+// TestDisableDeletedTarget: a deleted channel admin-disables its
+// discord:channel row under the per-human lock, triggers a state reload and
+// posts an admin notice; a deleted thread does the same for its
+// discord:thread row. A row of another type (a user, or a channel when a
+// thread was deleted) is left alone, as is an unknown ID, and a store error
+// posts no notice and triggers no reload.
+func TestDisableDeletedTarget(t *testing.T) {
+	for _, tc := range []struct{ humanType, otherType, kind string }{
+		{"discord:channel", "discord:thread", "channel"},
+		{"discord:thread", "discord:channel", "thread"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
-			db := &fakeExecer{rows: 1}
+			s := newDeleteStore(
+				&store.Human{ID: "123", Type: tc.humanType},
+				&store.Human{ID: "124", Type: tc.otherType},
+				&store.Human{ID: "125", Type: "discord:user"},
+			)
 			var notices []string
-			disableDeletedTarget(db, func(s string) { notices = append(notices, s) }, tc.humanType, tc.kind, "123", "alerts")
+			reloads := 0
+			notice := func(m string) { notices = append(notices, m) }
+			reload := func() { reloads++ }
 
-			if len(db.queries) != 1 || !strings.HasPrefix(db.queries[0], "UPDATE humans SET admin_disable = 1") {
-				t.Fatalf("queries = %v", db.queries)
+			disableDeletedTarget(s, reload, notice, tc.humanType, tc.kind, "123", "alerts")
+			if len(s.disabledIDs) != 1 || s.disabledIDs[0] != "123" {
+				t.Fatalf("disabled = %v, want [123]", s.disabledIDs)
 			}
-			if got := db.args[0]; len(got) != 2 || got[0] != "123" || got[1] != tc.humanType {
-				t.Errorf("args = %v, want [123 %s]", got, tc.humanType)
+			if !s.lockHeld[0] {
+				t.Error("SetAdminDisable ran without the per-human lock")
+			}
+			if h, _ := s.Get("123"); h == nil || !h.AdminDisable {
+				t.Errorf("row 123 not admin-disabled: %+v", h)
 			}
 			want := ":wastebasket: Discord " + tc.kind + " `alerts` (`123`) was deleted — auto-disabled the registered tracking row."
 			if len(notices) != 1 || notices[0] != want {
 				t.Errorf("notices = %q, want %q", notices, want)
 			}
-
-			db = &fakeExecer{rows: 0}
-			notices = nil
-			disableDeletedTarget(db, func(s string) { notices = append(notices, s) }, tc.humanType, tc.kind, "123", "alerts")
-			if len(db.queries) != 1 || len(notices) != 0 {
-				t.Errorf("unregistered: queries=%d notices=%v", len(db.queries), notices)
+			if reloads != 1 {
+				t.Errorf("reloads = %d, want 1", reloads)
 			}
 
-			db = &fakeExecer{err: errors.New("db down")}
-			disableDeletedTarget(db, func(s string) { notices = append(notices, s) }, tc.humanType, tc.kind, "123", "alerts")
-			if len(notices) != 0 {
-				t.Errorf("DB error posted a notice: %v", notices)
+			// Other type, a user and an unknown ID: nothing happens.
+			for _, id := range []string{"124", "125", "999"} {
+				disableDeletedTarget(s, reload, notice, tc.humanType, tc.kind, id, "x")
+			}
+			if len(s.disabledIDs) != 1 || len(notices) != 1 || reloads != 1 {
+				t.Errorf("non-matching rows touched: disabled=%v notices=%d reloads=%d", s.disabledIDs, len(notices), reloads)
+			}
+
+			// Store error: no notice, no reload.
+			s.disableErr = errors.New("db down")
+			disableDeletedTarget(s, reload, notice, tc.humanType, tc.kind, "123", "alerts")
+			if len(notices) != 1 || reloads != 1 {
+				t.Errorf("store error: notices=%d reloads=%d", len(notices), reloads)
 			}
 		})
 	}
 }
 
-// With no DB nothing happens (and nothing panics).
-func TestDisableDeletedTarget_NoDB(t *testing.T) {
-	disableDeletedTarget(nil, func(string) { t.Error("notice without a DB") }, "discord:channel", "channel", "1", "x")
-	b := &Bot{}
-	if b.dbExecer() != nil {
-		t.Error("dbExecer must be a nil interface without a DB")
+// With no store nothing happens (and nothing panics); nil reload and notice
+// funcs are tolerated.
+func TestDisableDeletedTarget_NilDeps(t *testing.T) {
+	disableDeletedTarget(nil, func() { t.Error("reload without a store") },
+		func(string) { t.Error("notice without a store") }, "discord:channel", "channel", "1", "x")
+	s := newDeleteStore(&store.Human{ID: "1", Type: "discord:channel"})
+	disableDeletedTarget(s, nil, nil, "discord:channel", "channel", "1", "x")
+	if len(s.disabledIDs) != 1 {
+		t.Errorf("disabled = %v, want [1]", s.disabledIDs)
 	}
 }
 
 // The listeners pass the right humans type, the deleted ID and the cached
-// name to the helper.
+// name, disable through the store, reload and post the notice.
 func TestDeleteListeners_Wiring(t *testing.T) {
 	var ch discord.GuildTextChannel
 	if err := json.Unmarshal([]byte(`{"id":"300","type":0,"guild_id":"100","name":"alerts"}`), &ch); err != nil {
 		t.Fatal(err)
 	}
-	db := &fakeExecer{rows: 1}
+	// 300 is a channel and 301 a thread; 302 is registered as a channel
+	// but arrives as a thread delete, so must not be disabled.
+	s := newDeleteStore(
+		&store.Human{ID: "300", Type: "discord:channel"},
+		&store.Human{ID: "301", Type: "discord:thread"},
+		&store.Human{ID: "302", Type: "discord:channel"},
+	)
 	var notices []string
-	b := &Bot{db: db}
+	reloads := 0
+	b := &Bot{}
+	b.Humans = s
+	b.ReloadFunc = func() { reloads++ }
 	b.Cfg = &config.Config{}
 	b.Cfg.Discord.AdminChannelID = "1"
 	b.rest = &noticeStub{notices: &notices}
@@ -111,15 +157,15 @@ func TestDeleteListeners_Wiring(t *testing.T) {
 	b.onThreadDelete(&events.ThreadDelete{GenericThread: &events.GenericThread{
 		ThreadID: 301, Thread: thread, GuildID: 100, ParentID: 300,
 	}})
+	b.onThreadDelete(&events.ThreadDelete{GenericThread: &events.GenericThread{
+		ThreadID: 302, GuildID: 100, ParentID: 300,
+	}})
 
-	if len(db.args) != 2 {
-		t.Fatalf("exec calls = %v", db.args)
+	if strings.Join(s.disabledIDs, ",") != "300,301" {
+		t.Errorf("disabled = %v, want [300 301]", s.disabledIDs)
 	}
-	if db.args[0][0] != "300" || db.args[0][1] != "discord:channel" {
-		t.Errorf("channel delete args = %v", db.args[0])
-	}
-	if db.args[1][0] != "301" || db.args[1][1] != "discord:thread" {
-		t.Errorf("thread delete args = %v", db.args[1])
+	if reloads != 2 {
+		t.Errorf("reloads = %d, want 2", reloads)
 	}
 	if len(notices) != 2 || !strings.Contains(notices[0], "channel `alerts` (`300`)") ||
 		!strings.Contains(notices[1], "thread `hundo` (`301`)") {
