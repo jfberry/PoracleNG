@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/disgoorg/disgo"
@@ -84,8 +83,13 @@ type Bot struct {
 	lifeCancel context.CancelFunc
 
 	// reconnecting is set while a reconnect loop runs, so a second
-	// permanent stop never starts another one.
-	reconnecting atomic.Bool
+	// permanent stop never starts another one; that stop sets
+	// reconnectPending instead, and the loop connects again. Guarded by
+	// reconnectMu.
+	reconnectMu         sync.Mutex
+	reconnecting        bool
+	reconnectPending    bool
+	reconnectPendingErr error
 
 	// clickCooldown tracks per-(user, message, button) click times so
 	// repeated clicks within 5 seconds get a "slow down" reply instead
@@ -259,27 +263,66 @@ func (b *Bot) startupIdentity(ctx context.Context, timeout time.Duration) (appID
 // reconnectable (bad token, disallowed intents, ...) or a payload it cannot
 // decode. discordgo kept retrying, so unless the bot is shutting down this
 // posts an admin notice and runs the connect loop again (retryUntilConnected,
-// every reconnectRetryInterval) until it connects or Close begins. Only one
-// reconnect loop runs at a time.
+// with backoff) until it connects or Close begins.
+//
+// Only one reconnect loop runs at a time. A stop while one runs is recorded
+// as pending, and the loop checks it under the same lock before it ends, so
+// a stop just after a successful reconnect is never lost.
 func (b *Bot) onGatewayClosed(_ gateway.Gateway, err error) {
 	if b.shuttingDown() || b.connect == nil {
 		return
 	}
-	if !b.reconnecting.CompareAndSwap(false, true) {
-		log.Warnf("Discord gateway closed (%v) while a reconnect is already running", err)
+	b.reconnectMu.Lock()
+	if b.reconnecting {
+		b.reconnectPending = true
+		b.reconnectPendingErr = err
+		b.reconnectMu.Unlock()
+		log.Warnf("Discord gateway closed (%v) while a reconnect is running; it will connect again", err)
 		return
 	}
-	log.Errorf("Discord gateway closed and will not reconnect on its own: %v — retrying every %s until it connects", err, reconnectRetryInterval)
-	b.PostAdminNotice(fmt.Sprintf(
-		":warning: The Discord gateway stopped (%s). Commands, buttons and role reconciliation are paused; reconnecting every %s.",
-		gatewayStopReason(err), reconnectRetryInterval))
-	go b.reconnectLoop()
+	b.reconnecting = true
+	b.reconnectMu.Unlock()
+
+	// Close may have begun since the check above: no notice, no loop.
+	if b.shuttingDown() {
+		b.endReconnect()
+		return
+	}
+	log.Errorf("Discord gateway closed and will not reconnect on its own: %v — retrying with backoff until it connects", err)
+	b.postGatewayStopNotice(err)
+	go b.reconnectLoop(err)
 }
 
-// reconnectLoop runs retryUntilConnected under the bot's lifetime and clears
-// the reconnecting flag when it ends.
-func (b *Bot) reconnectLoop() {
-	defer b.reconnecting.Store(false)
+// postGatewayStopNotice tells the admin channel the gateway stopped for good
+// and is being reconnected.
+func (b *Bot) postGatewayStopNotice(err error) {
+	if b.shuttingDown() {
+		return
+	}
+	b.PostAdminNotice(fmt.Sprintf(
+		":warning: The Discord gateway stopped (%s). Commands, buttons and member-event reconciliation are paused (the periodic role sync keeps running over REST); reconnecting with backoff (%s, up to %s between attempts).",
+		gatewayStopReason(err), reconnectBackoff(0, err), reconnectMaxInterval))
+}
+
+// endReconnect clears the reconnect state.
+func (b *Bot) endReconnect() {
+	b.reconnectMu.Lock()
+	b.reconnecting = false
+	b.reconnectPending = false
+	b.reconnectPendingErr = nil
+	b.reconnectMu.Unlock()
+}
+
+// reconnectRunning reports whether a reconnect loop is running.
+func (b *Bot) reconnectRunning() bool {
+	b.reconnectMu.Lock()
+	defer b.reconnectMu.Unlock()
+	return b.reconnecting
+}
+
+// reconnectLoop runs retryUntilConnected under the bot's lifetime, again for
+// each stop that arrived while it ran, then posts a recovery notice.
+func (b *Bot) reconnectLoop(stopErr error) {
 	base := b.lifeCtx
 	if base == nil {
 		base = context.Background()
@@ -295,11 +338,31 @@ func (b *Bot) reconnectLoop() {
 			}
 		}()
 	}
-	if err := retryUntilConnected(ctx, b.connect); err != nil {
-		log.Infof("Discord gateway reconnect stopped: %v", err)
-		return
+	for {
+		if err := retryUntilConnected(ctx, stopErr, b.connect); err != nil {
+			b.endReconnect()
+			log.Infof("Discord gateway reconnect stopped: %v", err)
+			return
+		}
+		// Posted while the loop still owns the reconnect, so it can never
+		// follow the stop notice of a later loop.
+		log.Info("Discord gateway reconnected")
+		if !b.shuttingDown() {
+			b.PostAdminNotice(":white_check_mark: The Discord gateway reconnected. Commands, buttons and member-event reconciliation are running again.")
+		}
+		b.reconnectMu.Lock()
+		if !b.reconnectPending {
+			b.reconnecting = false
+			b.reconnectMu.Unlock()
+			return
+		}
+		stopErr = b.reconnectPendingErr
+		b.reconnectPending = false
+		b.reconnectPendingErr = nil
+		b.reconnectMu.Unlock()
+		log.Errorf("Discord gateway stopped again: %v — retrying with backoff until it connects", stopErr)
+		b.postGatewayStopNotice(stopErr)
 	}
-	log.Info("Discord gateway reconnected")
 }
 
 // gatewayStopReason describes why the gateway stopped: the close code and

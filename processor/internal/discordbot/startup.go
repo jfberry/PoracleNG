@@ -19,9 +19,28 @@ import (
 
 const gatewayRetryInterval = time.Minute
 
-// reconnectRetryInterval is the wait between attempts of the reconnect loop
-// (retryUntilConnected). A var so tests can shorten it.
-var reconnectRetryInterval = gatewayRetryInterval
+// The reconnect loop (retryUntilConnected) waits reconnectRetryInterval
+// before its first attempt and doubles the wait after each failure up to
+// reconnectMaxInterval. Vars so tests can shorten them.
+var (
+	reconnectRetryInterval = gatewayRetryInterval
+	reconnectMaxInterval   = 10 * time.Minute
+)
+
+// reconnectSleep waits d or until ctx ends. A var so tests can record the
+// waits without sleeping.
+var reconnectSleep = sleepCtx
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
 
 // openWithRetry covers the initial connection. disgo's gateway Open already
 // retries a dropped or refused connection with backoff until ctx ends, but
@@ -29,29 +48,68 @@ var reconnectRetryInterval = gatewayRetryInterval
 // failure the gateway gives up on is checked here once more. Return a fully
 // initialized bot even when the caller runs this connection in the background.
 func openWithRetry(ctx context.Context, open func() error) error {
-	return connectLoop(ctx, func(context.Context) error { return open() }, retryableGatewayError, gatewayRetryInterval)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := open()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err == nil || !retryableGatewayError(err) {
+			return err
+		}
+
+		log.Warnf("Discord gateway failed to connect: %v; retrying in %s", err, gatewayRetryInterval)
+		if err := sleepCtx(ctx, gatewayRetryInterval); err != nil {
+			return err
+		}
+	}
+}
+
+// burnsIdentify reports whether err is a gateway stop or failure that spent
+// an IDENTIFY without producing a session: close codes 4010-4014 (bad shard,
+// sharding required, bad API version, invalid or disallowed intents) and a
+// payload disgo could not decode. Retrying these quickly would only use up
+// Discord's IDENTIFY budget (about 1000 a day, after which the token is
+// reset, which also stops alert delivery).
+func burnsIdentify(err error) bool {
+	if errors.Is(err, discord.ErrGatewayPayload) {
+		return true
+	}
+	var closeErr *websocket.CloseError
+	return errors.As(err, &closeErr) && closeErr.Code >= 4010 && closeErr.Code <= 4014
+}
+
+// reconnectBackoff returns the wait before the next reconnect attempt, given
+// the previous wait (0 before the first) and the error that ended the last
+// connection or attempt: the cap for an error that burns an IDENTIFY,
+// otherwise reconnectRetryInterval doubling up to reconnectMaxInterval.
+func reconnectBackoff(prev time.Duration, err error) time.Duration {
+	if burnsIdentify(err) {
+		return reconnectMaxInterval
+	}
+	if prev <= 0 {
+		return reconnectRetryInterval
+	}
+	return min(prev*2, reconnectMaxInterval)
 }
 
 // retryUntilConnected is the connect loop run after the gateway stopped for
-// good once connected. It retries every error, including those the startup
-// loop treats as permanent: a revoked token or disallowed intents can be
-// fixed in the Developer Portal without a restart, as discordgo's endless
-// retries allowed. It returns nil once connected (or already connected), or
-// ctx's error.
-func retryUntilConnected(ctx context.Context, open func(context.Context) error) error {
-	err := connectLoop(ctx, open, func(err error) bool {
-		return !errors.Is(err, discord.ErrGatewayAlreadyConnected)
-	}, reconnectRetryInterval)
-	if errors.Is(err, discord.ErrGatewayAlreadyConnected) {
-		return nil
-	}
-	return err
-}
-
-// connectLoop calls open until it succeeds, it fails with an error retryable
-// rejects, or ctx ends, waiting interval between attempts.
-func connectLoop(ctx context.Context, open func(context.Context) error, retryable func(error) bool, interval time.Duration) error {
+// good (stopErr) once connected. It retries every error, including those the
+// startup loop treats as permanent: a revoked token or disallowed intents can
+// be fixed in the Developer Portal without a restart, as discordgo's endless
+// retries allowed. It waits before every attempt (reconnectBackoff), so the
+// IDENTIFYs it spends stay well inside Discord's daily budget. It returns nil
+// once connected (or already connected), or ctx's error.
+func retryUntilConnected(ctx context.Context, stopErr error, open func(context.Context) error) error {
+	var delay time.Duration
+	last := stopErr
 	for {
+		delay = reconnectBackoff(delay, last)
+		if err := reconnectSleep(ctx, delay); err != nil {
+			return err
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -59,18 +117,11 @@ func connectLoop(ctx context.Context, open func(context.Context) error, retryabl
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err == nil || !retryable(err) {
-			return err
+		if err == nil || errors.Is(err, discord.ErrGatewayAlreadyConnected) {
+			return nil
 		}
-
-		log.Warnf("Discord gateway failed to connect: %v; retrying in %s", err, interval)
-		timer := time.NewTimer(interval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
+		log.Warnf("Discord gateway failed to reconnect: %v; retrying in %s", err, reconnectBackoff(delay, err))
+		last = err
 	}
 }
 
