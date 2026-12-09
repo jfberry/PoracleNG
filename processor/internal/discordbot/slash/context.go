@@ -4,7 +4,6 @@ import (
 	"slices"
 
 	"github.com/disgoorg/disgo/discord"
-	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/discordbot/disgoutil"
@@ -47,45 +46,26 @@ func callerFrom(i discord.Interaction) caller {
 		return c
 	}
 	if ch := i.Channel(); ch.MessageChannel != nil {
-		c.ChannelID = idString(ch.ID())
+		c.ChannelID = disgoutil.IDOrEmpty(ch.ID())
 	}
 	if g := i.GuildID(); g != nil {
-		c.GuildID = idString(*g)
+		c.GuildID = disgoutil.IDOrEmpty(*g)
 	}
 	c.Locale = i.Locale()
 	if m := i.Member(); m != nil {
 		c.Member = true
-		c.UserID = idString(m.User.ID)
+		c.UserID = disgoutil.IDOrEmpty(m.User.ID)
 		c.UserName = m.User.Username
 		c.MemberRoles = make([]string, 0, len(m.RoleIDs))
 		for _, r := range m.RoleIDs {
-			c.MemberRoles = append(c.MemberRoles, idString(r))
+			c.MemberRoles = append(c.MemberRoles, disgoutil.IDOrEmpty(r))
 		}
 		return c
 	}
-	u := interactionUser(i)
-	c.UserID = idString(u.ID)
+	u := disgoutil.InteractionUser(i)
+	c.UserID = disgoutil.IDOrEmpty(u.ID)
 	c.UserName = u.Username
 	return c
-}
-
-// interactionUser returns the invoking user, or the zero User when the
-// payload carried neither user nor member (disgo's User() would panic).
-func interactionUser(i discord.Interaction) (u discord.User) {
-	defer func() {
-		if recover() != nil {
-			u = discord.User{}
-		}
-	}()
-	return i.User()
-}
-
-// idString renders a snowflake, "" for the zero ID.
-func idString(id snowflake.ID) string {
-	if id == 0 {
-		return ""
-	}
-	return disgoutil.IDString(id)
 }
 
 // buildContext assembles a CommandContext for a slash dispatch.

@@ -64,6 +64,14 @@ type Bot struct {
 	adminThrottleMu sync.Mutex
 	adminThrottle   map[string]time.Time
 
+	// readyCh closes (once, via readyOnce) when the first READY has been
+	// applied to the gateway cache. See onReady.
+	readyCh   chan struct{}
+	readyOnce sync.Once
+
+	// db, when set, replaces b.DB for the delete handlers (test seam).
+	db execer
+
 	// clickCooldown tracks per-(user, message, button) click times so
 	// repeated clicks within 5 seconds get a "slow down" reply instead
 	// of double-firing the action. Always non-nil after New.
@@ -115,10 +123,22 @@ var gatewayIntents = []gateway.Intents{
 // (threads are guild channels in disgo's channel cache) and members.
 const gatewayCacheFlags = cache.FlagGuilds | cache.FlagChannels | cache.FlagMembers
 
-// gatewayConfigOpts is the gateway configuration New uses.
-func gatewayConfigOpts() []gateway.ConfigOpt {
-	return []gateway.ConfigOpt{gateway.WithIntents(gatewayIntents...)}
+// gatewayConfigOpts is the gateway configuration New uses. A non-empty
+// activity is sent in IDENTIFY (online, "Playing <activity>"), so every
+// session shows it, including one identified afresh after a failed resume.
+func gatewayConfigOpts(activity string) []gateway.ConfigOpt {
+	opts := []gateway.ConfigOpt{gateway.WithIntents(gatewayIntents...)}
+	if activity != "" {
+		opts = append(opts, gateway.WithPresenceOpts(
+			gateway.WithOnlineStatus(discord.OnlineStatusOnline),
+			gateway.WithPlayingActivity(activity)))
+	}
+	return opts
 }
+
+// readyTimeout bounds how long New waits for READY to reach the cache after
+// the gateway opens.
+var readyTimeout = 30 * time.Second
 
 // clientBuildError marks a failure to build the disgo client (bad token
 // format, or the /gateway lookup failing) as opposed to a failure to connect.
@@ -133,15 +153,16 @@ func (e *clientBuildError) Unwrap() error { return e.err }
 // discordgo did, so a slow command never stalls the gateway read loop (and
 // with it heartbeat ACKs and the 3-second interaction deadline). Every
 // listener goes through recoverHandler.
-func (b *Bot) newGatewayClient(token string) (*disgobot.Client, error) {
+func (b *Bot) newGatewayClient(token, activity string) (*disgobot.Client, error) {
 	return disgo.New(token,
 		disgobot.WithLogger(disgoutil.NewSlogLogger()),
 		disgobot.WithRestClient(b.rest),
 		disgobot.WithRest(b.rest),
-		disgobot.WithGatewayConfigOpts(gatewayConfigOpts()...),
+		disgobot.WithGatewayConfigOpts(gatewayConfigOpts(activity)...),
 		disgobot.WithCacheConfigOpts(cache.WithCaches(gatewayCacheFlags)),
 		disgobot.WithEventManagerConfigOpts(disgobot.WithAsyncEventsEnabled()),
 		disgobot.WithGatewayCloseHandler(onGatewayClosed),
+		disgobot.WithEventListenerFunc(recoverHandler("READY", b.onReady)),
 		disgobot.WithEventListenerFunc(recoverHandler("MESSAGE_CREATE", b.onMessageCreate)),
 		disgobot.WithEventListenerFunc(recoverHandler("GUILD_MEMBER_UPDATE", b.onGuildMemberUpdate)),
 		disgobot.WithEventListenerFunc(recoverHandler("GUILD_MEMBER_REMOVE", b.onGuildMemberRemove)),
@@ -151,6 +172,43 @@ func (b *Bot) newGatewayClient(token string) (*disgobot.Client, error) {
 		disgobot.WithEventListenerFunc(recoverHandler("INTERACTION_CREATE", b.onAutocomplete)),
 		disgobot.WithEventListenerFunc(recoverHandler("INTERACTION_CREATE", b.onComponentInteraction)),
 	)
+}
+
+// onReady releases the READY barrier. disgo's READY handler stores the self
+// user and the unready guilds in the cache before it dispatches events.Ready,
+// so once this runs the cache holds them. Later READYs (re-identify after a
+// failed resume) are no-ops here.
+func (b *Bot) onReady(_ *events.Ready) {
+	b.readyOnce.Do(func() {
+		if b.readyCh != nil {
+			close(b.readyCh)
+		}
+	})
+}
+
+// awaitReady waits for onReady, ctx's end, or timeout. It returns false
+// (after a warning) when READY hasn't been seen.
+func (b *Bot) awaitReady(ctx context.Context, timeout time.Duration) bool {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-b.readyCh:
+		return true
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	log.Warnf("Discord bot: READY not received within %s of connecting; continuing without the bot identity and guild list", timeout)
+	return false
+}
+
+// startupIdentity waits for the READY barrier and then reads the slash
+// application ID (from the token) and the bot's username (from the cache).
+func (b *Bot) startupIdentity(ctx context.Context, timeout time.Duration) (appID, name string) {
+	b.awaitReady(ctx, timeout)
+	if b.client != nil && b.client.ApplicationID != 0 {
+		appID = disgoutil.IDString(b.client.ApplicationID)
+	}
+	return appID, b.botUserName()
 }
 
 // onGatewayClosed runs when the gateway stops for good: disgo reconnects and
@@ -168,6 +226,7 @@ func onGatewayClosed(_ gateway.Gateway, err error) {
 func New(ctx context.Context, cfg Config) (*Bot, error) {
 	b := &Bot{
 		BotDeps:       cfg.BotDeps,
+		readyCh:       make(chan struct{}),
 		rest:          newRESTClient(cfg.Token),
 		nlpParser:     cfg.NLPParser,
 		stopCh:        make(chan struct{}),
@@ -210,7 +269,7 @@ func New(ctx context.Context, cfg Config) (*Bot, error) {
 	// network is down.
 	open := func() error {
 		if b.client == nil {
-			client, err := b.newGatewayClient(cfg.Token)
+			client, err := b.newGatewayClient(cfg.Token, cfg.Cfg.Discord.Activity)
 			if err != nil {
 				return &clientBuildError{err: err}
 			}
@@ -224,14 +283,19 @@ func New(ctx context.Context, cfg Config) (*Bot, error) {
 		return nil, err
 	}
 
-	log.Infof("Discord bot connected as %s", b.botUserName())
+	// OpenGateway returns as soon as the gateway sees READY, before the
+	// cache has it: wait for it so the bot identity and the guild list are
+	// there.
+	appID, botName := b.startupIdentity(ctx, readyTimeout)
+	log.Infof("Discord bot connected as %s", botName)
 
-	// Slash sync: now that the gateway is open we have an appID. The push
-	// runs unconditionally — SyncCommands is idempotent via a fingerprint
-	// cache, so a no-op startup costs only a cache read and a log line.
-	// To turn slash off entirely set [discord.slash_commands] enabled=false
-	// (above gates the dispatcher itself out).
-	if appID := b.botUserID(); b.slash != nil && appID != "" {
+	// Slash sync. The application ID comes from the token, so it doesn't
+	// depend on READY. The push runs unconditionally — SyncCommands is
+	// idempotent via a fingerprint cache, so a no-op startup costs only a
+	// cache read and a log line. To turn slash off entirely set
+	// [discord.slash_commands] enabled=false (above gates the dispatcher
+	// itself out).
+	if b.slash != nil && appID != "" {
 		b.slash.SetAppID(appID)
 		// Clear-purge flags run BEFORE the normal sync so the cache stays
 		// consistent: ClearGlobalSlash + the current sync (presumably
@@ -253,17 +317,7 @@ func New(ctx context.Context, cfg Config) (*Bot, error) {
 		}
 	}
 
-	// Set bot activity/status
-	if activity := cfg.Cfg.Discord.Activity; activity != "" {
-		pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		err := b.client.SetPresence(pctx,
-			gateway.WithOnlineStatus(discord.OnlineStatusOnline),
-			gateway.WithPlayingActivity(activity))
-		cancel()
-		if err != nil {
-			log.Warnf("Discord bot: failed to set activity: %v", err)
-		}
-	}
+	// The activity/status is sent in IDENTIFY (gatewayConfigOpts).
 
 	// Log guild presence and validate config
 	b.logGuildPresence()
@@ -1053,6 +1107,9 @@ type execer interface {
 
 // dbExecer returns b.DB as an execer, or a nil interface when there is no DB.
 func (b *Bot) dbExecer() execer {
+	if b.db != nil {
+		return b.db
+	}
 	if b.DB == nil {
 		return nil
 	}

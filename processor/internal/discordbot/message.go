@@ -2,7 +2,6 @@ package discordbot
 
 import (
 	"github.com/disgoorg/disgo/events"
-	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/pokemon/poracleng/processor/internal/discordbot/disgoutil"
 )
@@ -33,26 +32,17 @@ func messageFromEvent(e *events.MessageCreate) *message {
 		return nil
 	}
 	m := &message{
-		ID:        idOrEmpty(e.Message.ID),
-		ChannelID: idOrEmpty(e.ChannelID),
+		ID:        disgoutil.IDOrEmpty(e.Message.ID),
+		ChannelID: disgoutil.IDOrEmpty(e.ChannelID),
 		Content:   e.Message.Content,
 		Author: &messageAuthor{
-			ID:       idOrEmpty(e.Message.Author.ID),
+			ID:       disgoutil.IDOrEmpty(e.Message.Author.ID),
 			Username: e.Message.Author.Username,
 			Bot:      e.Message.Author.Bot,
 		},
 	}
 	if e.GuildID != nil {
-		m.GuildID = idOrEmpty(*e.GuildID)
+		m.GuildID = disgoutil.IDOrEmpty(*e.GuildID)
 	}
 	return m
-}
-
-// idOrEmpty renders a snowflake as a string, "" for the zero ID (a field the
-// payload did not carry).
-func idOrEmpty(id snowflake.ID) string {
-	if id == 0 {
-		return ""
-	}
-	return disgoutil.IDString(id)
 }

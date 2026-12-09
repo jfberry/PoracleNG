@@ -62,31 +62,20 @@ func componentFromEvent(e *events.ComponentInteractionCreate) *componentClick {
 	i := e.ComponentInteraction
 	c := &componentClick{
 		customID:  e.Data.CustomID(),
-		messageID: idOrEmpty(i.Message.ID),
+		messageID: disgoutil.IDOrEmpty(i.Message.ID),
 		respond:   e.Respond,
 	}
 	if ch := i.Channel(); ch.MessageChannel != nil {
-		c.channelID = idOrEmpty(ch.ID())
+		c.channelID = disgoutil.IDOrEmpty(ch.ID())
 	}
 	if m := i.Member(); m != nil {
 		c.member = true
 		c.perms = m.Permissions
-		c.userID = idOrEmpty(m.User.ID)
+		c.userID = disgoutil.IDOrEmpty(m.User.ID)
 	} else {
-		c.userID = idOrEmpty(interactionUser(i).ID)
+		c.userID = disgoutil.IDOrEmpty(disgoutil.InteractionUser(i).ID)
 	}
 	return c
-}
-
-// interactionUser returns the invoking user, or the zero User when the
-// payload carried neither user nor member (disgo's User() would panic).
-func interactionUser(i discord.Interaction) (u discord.User) {
-	defer func() {
-		if recover() != nil {
-			u = discord.User{}
-		}
-	}()
-	return i.User()
 }
 
 // handleComponent handles a component click: poracle button clicks claim

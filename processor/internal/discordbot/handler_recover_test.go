@@ -1,11 +1,14 @@
 package discordbot
 
 import (
+	"encoding/base64"
 	"testing"
 
+	"github.com/disgoorg/disgo"
 	disgobot "github.com/disgoorg/disgo/bot"
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/events"
+	"github.com/disgoorg/disgo/gateway"
 	"github.com/disgoorg/snowflake/v2"
 )
 
@@ -79,5 +82,38 @@ func TestMessageFromEvent(t *testing.T) {
 	}})
 	if dm.GuildID != "" {
 		t.Errorf("DM guild = %q, want empty", dm.GuildID)
+	}
+}
+
+// A message carrying a component type the library doesn't know (type 20,
+// Dec 2026) once arrived with no author and crashed the handler. Decode the
+// gateway frame through disgo's own MESSAGE_CREATE path into the listener
+// onMessageCreate uses, and check the author and content survive.
+func TestUnknownComponentTypeStillDecodesMessage(t *testing.T) {
+	data, err := gateway.UnmarshalEventData([]byte(`{
+		"id":"1","channel_id":"2","content":"!tracked",
+		"author":{"id":"3","username":"someone"},
+		"components":[{"type":20,"id":1},{"type":1,"components":[{"type":20}]}]
+	}`), gateway.EventTypeMessageCreate)
+	if err != nil {
+		t.Fatalf("decode MESSAGE_CREATE: %v", err)
+	}
+
+	got := make(chan *message, 1)
+	token := base64.RawStdEncoding.EncodeToString([]byte("123")) + ".x.y"
+	client, err := disgo.New(token, disgobot.WithEventListenerFunc(recoverHandler("MESSAGE_CREATE",
+		func(e *events.MessageCreate) { got <- messageFromEvent(e) })))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.EventManager.HandleGatewayEvent(gateway.New(token, nil, nil), gateway.EventTypeMessageCreate, 1, data)
+
+	select {
+	case m := <-got:
+		if m == nil || m.Author == nil || m.Author.ID != "3" || m.Author.Username != "someone" || m.Content != "!tracked" {
+			t.Fatalf("message not decoded: %+v", m)
+		}
+	default:
+		t.Fatal("MESSAGE_CREATE listener did not run")
 	}
 }

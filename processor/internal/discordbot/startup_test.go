@@ -15,7 +15,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	disgobot "github.com/disgoorg/disgo/bot"
 	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/events"
 	"github.com/disgoorg/disgo/gateway"
 	"github.com/disgoorg/disgo/rest"
 	"github.com/gorilla/websocket"
@@ -207,7 +209,7 @@ func TestStartup_SplitBotBadTokenFatal(t *testing.T) {
 // TestIntents_IncludeGuilds: the gateway New builds asks for GUILDS plus the
 // five intents the discordgo bot used.
 func TestIntents_IncludeGuilds(t *testing.T) {
-	g := gateway.New("token", nil, nil, gatewayConfigOpts()...)
+	g := gateway.New("token", nil, nil, gatewayConfigOpts("")...)
 	want := []gateway.Intents{
 		gateway.IntentGuilds,
 		gateway.IntentGuildMessages,
@@ -225,4 +227,65 @@ func TestIntents_IncludeGuilds(t *testing.T) {
 	if got != gateway.IntentsNone.Add(want...) {
 		t.Errorf("intents = %d, want exactly %d", got, gateway.IntentsNone.Add(want...))
 	}
+}
+
+// The activity goes into IDENTIFY as online + "Playing <activity>"; with no
+// activity there is no presence.
+func TestGatewayPresenceInIdentify(t *testing.T) {
+	g := gateway.New("token", nil, nil, gatewayConfigOpts("Pokemon GO")...)
+	p := g.Presence()
+	if p == nil || p.Status != discord.OnlineStatusOnline || len(p.Activities) != 1 ||
+		p.Activities[0].Name != "Pokemon GO" || p.Activities[0].Type != discord.ActivityTypeGame {
+		t.Errorf("presence = %+v", p)
+	}
+	if g := gateway.New("token", nil, nil, gatewayConfigOpts("")...); g.Presence() != nil {
+		t.Errorf("presence without an activity = %+v, want none", g.Presence())
+	}
+}
+
+// TestStartupIdentity_ReadsAfterReadyBarrier pins the ordering: the startup
+// code reads the bot identity only once READY has reached the cache.
+// OpenGateway returns before disgo's READY handler fills the cache, so the
+// self user is stored here only after a delay, just before onReady fires —
+// as disgo does.
+func TestStartupIdentity_ReadsAfterReadyBarrier(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := testCaches()
+		b := &Bot{readyCh: make(chan struct{}), client: &disgobot.Client{Caches: c, ApplicationID: 77}}
+
+		type result struct{ appID, name string }
+		done := make(chan result, 1)
+		go func() {
+			appID, name := b.startupIdentity(context.Background(), 30*time.Second)
+			done <- result{appID, name}
+		}()
+
+		time.Sleep(2 * time.Second) // READY still in flight
+		select {
+		case r := <-done:
+			t.Fatalf("startupIdentity returned before READY: %+v", r)
+		default:
+		}
+		c.SetSelfUser(discord.OAuth2User{User: discord.User{ID: 42, Username: "poracle"}})
+		b.onReady(&events.Ready{})
+		b.onReady(&events.Ready{}) // a later READY must not panic (close once)
+
+		r := <-done
+		if r.appID != "77" || r.name != "poracle" {
+			t.Errorf("identity = %+v, want app 77 and name poracle", r)
+		}
+	})
+}
+
+// Without READY the wait gives up after the timeout and startup continues;
+// the application ID still comes from the token.
+func TestStartupIdentity_TimesOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &Bot{readyCh: make(chan struct{}), client: &disgobot.Client{Caches: testCaches(), ApplicationID: 77}}
+		start := time.Now()
+		appID, name := b.startupIdentity(context.Background(), 30*time.Second)
+		if time.Since(start) != 30*time.Second || appID != "77" || name != "" {
+			t.Errorf("after %s: appID=%q name=%q", time.Since(start), appID, name)
+		}
+	})
 }
