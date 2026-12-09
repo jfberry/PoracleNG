@@ -4,22 +4,11 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
-// subgroup builds a SubCommandGroup option carrying child sub-commands.
-// Mirrors the discordgo shape that arrives when a user picks a
-// /<command> <group> <sub> in the Discord client.
-func subgroup(name string, children ...*discordgo.ApplicationCommandInteractionDataOption) *discordgo.ApplicationCommandInteractionDataOption {
-	return &discordgo.ApplicationCommandInteractionDataOption{
-		Name:    name,
-		Type:    discordgo.ApplicationCommandOptionSubCommandGroup,
-		Options: children,
-	}
-}
-
 func TestSummaryMapperNoAlertType(t *testing.T) {
-	_, err := Summary(nil)
+	_, err := Summary(slashopt.Invocation{})
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -30,9 +19,9 @@ func TestSummaryMapperNoAlertType(t *testing.T) {
 }
 
 func TestSummaryMapperNoAction(t *testing.T) {
-	_, err := Summary([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Summary(opts{
 		subgroup("quest"),
-	})
+	}.inv())
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -46,9 +35,9 @@ func TestSummaryMapperNoAction(t *testing.T) {
 // SummaryCommand treats a bare alertType (no further args) as a status
 // request and renders the current schedule + buffer count.
 func TestSummaryMapperShow(t *testing.T) {
-	tokens, err := Summary([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Summary(opts{
 		subgroup("quest", subopt("show")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,9 +48,9 @@ func TestSummaryMapperShow(t *testing.T) {
 }
 
 func TestSummaryMapperSettime(t *testing.T) {
-	tokens, err := Summary([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Summary(opts{
 		subgroup("quest", subopt("settime", sopt("times", "weekday07:30-18:00"))),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,9 +61,9 @@ func TestSummaryMapperSettime(t *testing.T) {
 }
 
 func TestSummaryMapperSettimeRequiresTimes(t *testing.T) {
-	_, err := Summary([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Summary(opts{
 		subgroup("quest", subopt("settime")),
-	})
+	}.inv())
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -85,18 +74,18 @@ func TestSummaryMapperSettimeRequiresTimes(t *testing.T) {
 }
 
 func TestSummaryMapperSettimeEmptyTimes(t *testing.T) {
-	_, err := Summary([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Summary(opts{
 		subgroup("quest", subopt("settime", sopt("times", ""))),
-	})
+	}.inv())
 	if _, ok := err.(*MapperError); !ok {
 		t.Fatalf("expected MapperError for empty times, got %v", err)
 	}
 }
 
 func TestSummaryMapperCleartime(t *testing.T) {
-	tokens, err := Summary([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Summary(opts{
 		subgroup("quest", subopt("cleartime")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,9 +96,9 @@ func TestSummaryMapperCleartime(t *testing.T) {
 }
 
 func TestSummaryMapperNow(t *testing.T) {
-	tokens, err := Summary([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Summary(opts{
 		subgroup("quest", subopt("now")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,9 +109,9 @@ func TestSummaryMapperNow(t *testing.T) {
 }
 
 func TestSummaryMapperUnknownAction(t *testing.T) {
-	_, err := Summary([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Summary(opts{
 		subgroup("quest", subopt("bogus")),
-	})
+	}.inv())
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -136,9 +125,9 @@ func TestSummaryMapperUnknownAction(t *testing.T) {
 // interaction) should be rejected up-front rather than silently
 // producing wrong tokens.
 func TestSummaryMapperWrongTopLevelType(t *testing.T) {
-	_, err := Summary([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Summary(opts{
 		sopt("quest", "show"),
-	})
+	}.inv())
 	if _, ok := err.(*MapperError); !ok {
 		t.Fatalf("expected MapperError, got %v", err)
 	}

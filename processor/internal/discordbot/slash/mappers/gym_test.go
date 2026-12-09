@@ -4,13 +4,13 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 func TestGymMapperNoOptions(t *testing.T) {
 	// All options optional — no error, empty token list (matches !gym
 	// behaviour where bare !gym tracks any team with default settings).
-	tokens, err := Gym(nil)
+	tokens, err := Gym(slashopt.Invocation{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,9 +30,9 @@ func TestGymMapperTeam(t *testing.T) {
 		{3, "instinct"},
 	}
 	for _, c := range cases {
-		tokens, err := Gym([]*discordgo.ApplicationCommandInteractionDataOption{
+		tokens, err := Gym(opts{
 			iopt("team", c.teamVal),
-		})
+		}.inv())
 		if err != nil {
 			t.Fatalf("team=%d: %v", c.teamVal, err)
 		}
@@ -43,9 +43,9 @@ func TestGymMapperTeam(t *testing.T) {
 }
 
 func TestGymMapperSlotChanges(t *testing.T) {
-	tokens, _ := Gym([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Gym(opts{
 		bopt("slot_changes", true),
-	})
+	}.inv())
 	// Multi-word token preserved as-is.
 	if !reflect.DeepEqual(tokens, []string{"slot changes"}) {
 		t.Errorf("tokens=%v", tokens)
@@ -53,23 +53,23 @@ func TestGymMapperSlotChanges(t *testing.T) {
 }
 
 func TestGymMapperBattleChanges(t *testing.T) {
-	tokens, _ := Gym([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Gym(opts{
 		bopt("battle_changes", true),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"battle changes"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
 }
 
 func TestGymMapperAllOptions(t *testing.T) {
-	tokens, err := Gym([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Gym(opts{
 		iopt("team", 1),
 		bopt("slot_changes", true),
 		bopt("battle_changes", true),
 		iopt("distance", 800),
 		bopt("clean", true),
 		sopt("template", "fancy"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,11 +80,11 @@ func TestGymMapperAllOptions(t *testing.T) {
 }
 
 func TestGymMapperLocationAreas(t *testing.T) {
-	tokens, err := Gym([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Gym(opts{
 		iopt("team", 1),
 		sopt("location", "Home"),
 		sopt("areas", "north,south"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,7 +1,7 @@
 package mappers
 
 import (
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 // Profile maps /profile sub-command invocations to the text-command tokens
@@ -30,29 +30,14 @@ import (
 // `"mon07:30,weekday09-17/2"` sets both. (Until the split existed this
 // comment was aspirational — a single ParseSettimeArg call matched neither
 // form and silently set nothing.)
-func Profile(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string, error) {
-	if len(opts) == 0 {
+func Profile(inv slashopt.Invocation) ([]string, error) {
+	if inv.Sub == "" {
 		return nil, &MapperError{Key: "error.slash.profile.no_subcommand"}
 	}
-	sub := opts[0]
-	if sub == nil || sub.Type != discordgo.ApplicationCommandOptionSubCommand {
-		return nil, &MapperError{Key: "error.slash.profile.no_subcommand"}
-	}
-	var name, times, target string
-	for _, o := range sub.Options {
-		if o == nil {
-			continue
-		}
-		switch o.Name {
-		case "name":
-			name = o.StringValue()
-		case "times":
-			times = o.StringValue()
-		case "profile":
-			target = o.StringValue()
-		}
-	}
-	switch sub.Name {
+	name := inv.String("name")
+	times := inv.String("times")
+	target := inv.String("profile")
+	switch inv.Sub {
 	case "list":
 		return []string{"list"}, nil
 	case "change":

@@ -3,7 +3,7 @@ package mappers
 import (
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 // Incident maps /incident options to text-command tokens. cmd.incident is
@@ -17,8 +17,8 @@ import (
 // The `type` value is sent as a bare lowercased token; the bot's
 // matchInvasionType resolver compares it against canonical event names
 // in util.PokestopEvent.
-func Incident(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string, error) {
-	o := flattenOptions(opts)
+func Incident(inv slashopt.Invocation) ([]string, error) {
+	o := inv.Options
 
 	t := strings.ToLower(getString(o["type"]))
 	if t == "" {

@@ -220,7 +220,7 @@ func (d *Dispatcher) HandleCommand(s *discordgo.Session, ic *discordgo.Interacti
 		d.respondError(s, ic, "🛑 Command not implemented.")
 		return
 	}
-	tokens, err = mapperFn(ic.ApplicationCommandData().Options)
+	tokens, err = mapperFn(invocationFromDiscordgo(ic.ApplicationCommandData()))
 	if err != nil {
 		d.respondError(s, ic, formatMapperError(err, ctx.Language, d.bundle))
 		return

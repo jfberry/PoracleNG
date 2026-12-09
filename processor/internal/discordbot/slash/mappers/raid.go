@@ -3,7 +3,7 @@ package mappers
 import (
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 // Raid maps /raid options to text-command tokens.
@@ -23,8 +23,8 @@ import (
 // distinguishes these in the same argument position, but slash users would
 // be confused if both were accepted at once — and the text bot does not
 // allow that combination either (gym mode aside).
-func Raid(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string, error) {
-	o := flattenOptions(opts)
+func Raid(inv slashopt.Invocation) ([]string, error) {
+	o := inv.Options
 
 	boss := getString(o["boss"])
 	level := getString(o["level"])
@@ -44,7 +44,7 @@ func Raid(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string, 
 	}
 
 	if v, ok := o["team"]; ok {
-		if name := teamNameForValue(int(v.IntValue())); name != "" {
+		if name := teamNameForValue(int(v.Int())); name != "" {
 			tokens = append(tokens, name)
 		}
 	}

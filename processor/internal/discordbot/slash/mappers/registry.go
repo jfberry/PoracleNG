@@ -1,10 +1,10 @@
 package mappers
 
-import "github.com/bwmarrin/discordgo"
+import "github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 
 // Mapper transforms slash command options into text-command tokens.
 // Returns ([]string, nil) on success or (nil, *MapperError) on validation failure.
-type Mapper func(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string, error)
+type Mapper func(inv slashopt.Invocation) ([]string, error)
 
 // MapperError is a typed mapper error carrying an i18n key + format args.
 // The dispatcher translates this to the user's language before sending.

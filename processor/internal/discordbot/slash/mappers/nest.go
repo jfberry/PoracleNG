@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 // Nest maps /nest options to text-command tokens.
@@ -20,8 +20,8 @@ import (
 // min_spawn_avg emits the `minspawn<N>` prefix token consumed by
 // `arg.prefix.minspawn` in argmatch.go (not `t<N>` — the bot's `t` prefix
 // is reserved for other ranges).
-func Nest(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string, error) {
-	o := flattenOptions(opts)
+func Nest(inv slashopt.Invocation) ([]string, error) {
+	o := inv.Options
 
 	pokemon := strings.ToLower(getString(o["pokemon"]))
 	if pokemon == "" {
@@ -29,8 +29,8 @@ func Nest(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string, 
 	}
 
 	tokens := []string{pokemon}
-	if v, ok := o["min_spawn_avg"]; ok && v.IntValue() > 0 {
-		tokens = append(tokens, fmt.Sprintf("minspawn%d", v.IntValue()))
+	if v, ok := o["min_spawn_avg"]; ok && v.Int() > 0 {
+		tokens = append(tokens, fmt.Sprintf("minspawn%d", v.Int()))
 	}
 	appendCommonTail(&tokens, o)
 	return tokens, nil

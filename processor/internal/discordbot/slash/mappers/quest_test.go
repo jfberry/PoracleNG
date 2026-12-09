@@ -4,11 +4,11 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 func TestQuestMapperNoReward(t *testing.T) {
-	_, err := Quest(nil)
+	_, err := Quest(slashopt.Invocation{})
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected *MapperError, got %T", err)
@@ -20,20 +20,20 @@ func TestQuestMapperNoReward(t *testing.T) {
 
 func TestQuestMapperEmptyStringsAreNoReward(t *testing.T) {
 	// Empty strings count as zero values — must not satisfy hasNonZeroValue.
-	_, err := Quest([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Quest(opts{
 		sopt("pokemon", ""),
 		sopt("item", ""),
-	})
+	}.inv())
 	if _, ok := err.(*MapperError); !ok {
 		t.Fatalf("expected MapperError, got %v", err)
 	}
 }
 
 func TestQuestMapperMultipleRewards(t *testing.T) {
-	_, err := Quest([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Quest(opts{
 		sopt("pokemon", "pikachu"),
 		iopt("stardust", 1000),
-	})
+	}.inv())
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -44,9 +44,9 @@ func TestQuestMapperMultipleRewards(t *testing.T) {
 }
 
 func TestQuestMapperPokemon(t *testing.T) {
-	tokens, err := Quest([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Quest(opts{
 		sopt("pokemon", "Pikachu"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,9 +56,9 @@ func TestQuestMapperPokemon(t *testing.T) {
 }
 
 func TestQuestMapperItem(t *testing.T) {
-	tokens, _ := Quest([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Quest(opts{
 		sopt("item", "Golden Razz Berry"),
-	})
+	}.inv())
 	// Bare name (lowercased), no "item:" prefix — matchItemName resolves
 	// translated item names from Unrecognized args and lowercases before
 	// comparison, so passing it lowercased keeps the matcher happy
@@ -70,27 +70,27 @@ func TestQuestMapperItem(t *testing.T) {
 }
 
 func TestQuestMapperStardust(t *testing.T) {
-	tokens, _ := Quest([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Quest(opts{
 		iopt("stardust", 1000),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"stardust:1000"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
 }
 
 func TestQuestMapperCandy(t *testing.T) {
-	tokens, _ := Quest([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Quest(opts{
 		sopt("candy", "pikachu"),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"candy:pikachu"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
 }
 
 func TestQuestMapperMegaEnergy(t *testing.T) {
-	tokens, _ := Quest([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Quest(opts{
 		sopt("mega_energy", "charizard"),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"energy:charizard"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
@@ -105,9 +105,9 @@ func TestQuestMapperRejectsRemovedXLCandy(t *testing.T) {
 	// name, but the mutual-exclusion guard's allow-list no longer
 	// contains it, so an "xl_candy"-only invocation should report
 	// no-reward.
-	_, err := Quest([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Quest(opts{
 		sopt("xl_candy", "pikachu"),
-	})
+	}.inv())
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError for xl_candy-only invocation, got %T", err)
@@ -118,12 +118,12 @@ func TestQuestMapperRejectsRemovedXLCandy(t *testing.T) {
 }
 
 func TestQuestMapperAllExtras(t *testing.T) {
-	tokens, err := Quest([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Quest(opts{
 		sopt("pokemon", "pikachu"),
 		iopt("distance", 750),
 		bopt("clean", true),
 		sopt("template", "fancy"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,10 +138,10 @@ func TestQuestMapperAllExtras(t *testing.T) {
 // flows into QuestTrackingAPI.Amount which the matcher tests against
 // the webhook reward.
 func TestQuestMapperMinAmountCandy(t *testing.T) {
-	tokens, err := Quest([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Quest(opts{
 		sopt("candy", "pikachu"),
 		iopt("min_amount", 5),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,10 +152,10 @@ func TestQuestMapperMinAmountCandy(t *testing.T) {
 }
 
 func TestQuestMapperMinAmountMegaEnergy(t *testing.T) {
-	tokens, err := Quest([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Quest(opts{
 		sopt("mega_energy", "charizard"),
 		iopt("min_amount", 50),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,10 +166,10 @@ func TestQuestMapperMinAmountMegaEnergy(t *testing.T) {
 }
 
 func TestQuestMapperMinAmountItem(t *testing.T) {
-	tokens, err := Quest([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Quest(opts{
 		sopt("item", "Golden Razz Berry"),
 		iopt("min_amount", 3),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,10 +180,10 @@ func TestQuestMapperMinAmountItem(t *testing.T) {
 }
 
 func TestQuestMapperMinAmountZeroOmitted(t *testing.T) {
-	tokens, _ := Quest([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Quest(opts{
 		sopt("candy", "pikachu"),
 		iopt("min_amount", 0),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"candy:pikachu"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
@@ -195,10 +195,10 @@ func TestQuestMapperMinAmountZeroOmitted(t *testing.T) {
 // rejects the combination so the user sees a clear validation error
 // instead of an opaque text-bot rejection.
 func TestQuestMapperMinAmountRejectedForPokemon(t *testing.T) {
-	_, err := Quest([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Quest(opts{
 		sopt("pokemon", "pikachu"),
 		iopt("min_amount", 5),
-	})
+	}.inv())
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -214,10 +214,10 @@ func TestQuestMapperMinAmountRejectedForPokemon(t *testing.T) {
 // amount:N when stardust:N is explicit. The user gets a working rule
 // either way.
 func TestQuestMapperMinAmountAcceptedWithStardust(t *testing.T) {
-	tokens, err := Quest([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Quest(opts{
 		iopt("stardust", 1000),
 		iopt("min_amount", 5),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatalf("stardust + min_amount should be accepted, got %v", err)
 	}
@@ -233,10 +233,10 @@ func TestQuestMapperMinAmountAcceptedWithStardust(t *testing.T) {
 // value (the single-choice "Yes" path) or a Boolean true (legacy/parity
 // fixtures), so both shapes route to the same `summary` token here.
 func TestQuestMapperSummaryString(t *testing.T) {
-	tokens, _ := Quest([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Quest(opts{
 		sopt("pokemon", "pikachu"),
 		sopt("summary", "yes"),
-	})
+	}.inv())
 	want := []string{"pikachu", "summary"}
 	if !reflect.DeepEqual(tokens, want) {
 		t.Errorf("tokens=%v want %v", tokens, want)
@@ -244,10 +244,10 @@ func TestQuestMapperSummaryString(t *testing.T) {
 }
 
 func TestQuestMapperSummaryBool(t *testing.T) {
-	tokens, _ := Quest([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Quest(opts{
 		sopt("pokemon", "pikachu"),
 		bopt("summary", true),
-	})
+	}.inv())
 	want := []string{"pikachu", "summary"}
 	if !reflect.DeepEqual(tokens, want) {
 		t.Errorf("tokens=%v want %v", tokens, want)
@@ -255,21 +255,21 @@ func TestQuestMapperSummaryBool(t *testing.T) {
 }
 
 func TestQuestMapperSummaryEmpty(t *testing.T) {
-	tokens, _ := Quest([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Quest(opts{
 		sopt("pokemon", "pikachu"),
 		sopt("summary", ""),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"pikachu"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
 }
 
 func TestQuestMapperLocationAreas(t *testing.T) {
-	tokens, err := Quest([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Quest(opts{
 		iopt("stardust", 500),
 		sopt("location", "Gym"),
 		sopt("areas", "downtown"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}

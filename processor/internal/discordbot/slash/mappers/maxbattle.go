@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 // Maxbattle maps /maxbattle options to text-command tokens.
@@ -22,8 +22,8 @@ import (
 // `level<N>`); the slash form lets users combine both — the bot will
 // then treat the pokemon as primary and the level as a redundant filter,
 // which matches the more lenient text behavior.
-func Maxbattle(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string, error) {
-	o := flattenOptions(opts)
+func Maxbattle(inv slashopt.Invocation) ([]string, error) {
+	o := inv.Options
 
 	pokemon := strings.ToLower(getString(o["pokemon"]))
 	if pokemon == "" {
@@ -31,10 +31,10 @@ func Maxbattle(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]str
 	}
 
 	tokens := []string{pokemon}
-	if v, ok := o["level"]; ok && v.IntValue() > 0 {
-		tokens = append(tokens, fmt.Sprintf("level%d", v.IntValue()))
+	if v, ok := o["level"]; ok && v.Int() > 0 {
+		tokens = append(tokens, fmt.Sprintf("level%d", v.Int()))
 	}
-	if v, ok := o["gmax"]; ok && v.BoolValue() {
+	if v, ok := o["gmax"]; ok && v.Bool {
 		tokens = append(tokens, "gmax")
 	}
 	appendCommonTail(&tokens, o)
