@@ -14,7 +14,7 @@ All entries are merged into a single list. When multiple entries match the same 
 
 Each entry may use:
 - Inline `template` object — JSON with `{{fieldName}}` placeholders
-- Inline `template` string — raw Handlebars body. Standard in TOML entries (multi-line `"""..."""` blocks land here without double-encoding); also valid in JSON for advanced cases.
+- Inline `template` string — raw Handlebars body. Standard in TOML entries (multi-line `'''...'''` blocks land here without double-encoding); also valid in JSON for advanced cases.
 - `"templateFile": "dts/filename.txt"` — external file read as raw Handlebars text (allows non-JSON constructs like unquoted Handlebars expressions in value positions)
 - `"@include filename"` — include directive for shared partials
 - `buttons[]` — operator-authored Discord buttons attached to the rendered message; see the **Buttons** section.
@@ -60,14 +60,14 @@ platform = "discord"
 language = "en"
 description = "Compact monster card"
 
-template = """
+template = '''
 {
   "embed": {
     "title": "{{fullName}} {{round iv}}%",
     "color": "{{ivColor}}"
   }
 }
-"""
+'''
 
   [[entry.buttons]]
   id       = "mute_species_1h"
@@ -79,7 +79,7 @@ template = """
 ```
 
 - Each `[[entry]]` is one DTS entry. Same `(type, id, platform, language)` key as the JSON form.
-- Multi-line `"""..."""` strings keep templates readable when they contain Handlebars block helpers — JSON would force escaped newlines and quoted braces.
+- Multi-line `'''...'''` literal strings keep templates readable when they contain Handlebars block helpers — JSON would force escaped newlines and quoted braces. Use single quotes, not `"""`: TOML decodes escapes in a `"""` string, so a JSON `\n` would become a real newline and the template would no longer be valid JSON. Inside `'''` everything is literal, so write JSON escapes exactly as in a `.json` file. The config editor writes `'''` when saving (falling back to an escaped `"""` only for a body that contains `'''`).
 - Buttons use `[[entry.buttons]]` for the inline array-of-tables syntax. Identical field names to the JSON form.
 
 **Config editor round-trip**: the editor speaks JSON to the processor. The processor remembers each entry's source format and re-encodes back to TOML on save. **TOML comments and operator-chosen key ordering are not preserved across editor saves** — the entire file is re-emitted. Each save takes a pre-write backup into `config/backups/`, so an accidental clobber is recoverable. If you hand-author elaborate TOML and want the comments preserved, edit the file directly and `POST /api/dts/reload`.

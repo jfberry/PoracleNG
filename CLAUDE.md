@@ -671,13 +671,13 @@ DTS (Data Template System) templates are Handlebars templates rendered by the Go
 
 Templates are loaded from `config/dts.json` (or `fallbacks/dts.json` as fallback), plus additional JSON and TOML files from `config/dts/`. Each template entry may use:
 - Inline `template` object — JSON that gets stringified after processing
-- Inline `template` string — raw Handlebars source. Common in TOML entries where multi-line `"""..."""` bodies land directly in this field; not double-encoded as JSON
+- Inline `template` string — raw Handlebars source. Common in TOML entries where multi-line `'''...'''` bodies land directly in this field; not double-encoded as JSON
 - `"templateFile": "dts/fort_update.txt"` — external file read as raw Handlebars text (NOT parsed as JSON). This allows non-JSON constructs like unquoted Handlebars expressions in value positions.
 - `"@include filename"` — include directive for shared partials (resolved from `config/dts/`)
 - Array values for multi-line `description` fields — joined into strings (only arrays of all strings; arrays containing objects like `embed.fields` are preserved)
 - `buttons[]` — operator-authored Discord button definitions attached to this template; see "Buttons" below. Empty when not opted in; effectively a no-op when `[snapshots] enabled = false`.
 
-**TOML format** (`internal/dts/toml_loader.go`, `toml_writer.go`): Files under `config/dts/*.toml` are loaded via BurntSushi/toml. The wire shape is an array of `[[entry]]` blocks with TOML-native nesting for `buttons` (`[[entry.buttons]]`) and multi-line bodies via `"""..."""`. The processor preserves the source format per entry (`sourceFormat = "json"` or `"toml"`) and re-encodes back to the original on save. TOML round-trips DO NOT preserve comments or operator-chosen key ordering — every save takes a pre-write backup into `config/backups/` before rewriting. The editor speaks JSON only; the round-trip is transparent to it.
+**TOML format** (`internal/dts/toml_loader.go`, `toml_writer.go`): Files under `config/dts/*.toml` are loaded via BurntSushi/toml. The wire shape is an array of `[[entry]]` blocks with TOML-native nesting for `buttons` (`[[entry.buttons]]`) and multi-line bodies as literal strings (`'''...'''`, so JSON escapes like `\n` stay as written; the writer falls back to an escaped `"""` only when a body contains `'''` or a control character other than tab/newline). The processor preserves the source format per entry (`sourceFormat = "json"` or `"toml"`) and re-encodes back to the original on save. TOML round-trips DO NOT preserve comments or operator-chosen key ordering — every save takes a pre-write backup into `config/backups/` before rewriting. The editor speaks JSON only; the round-trip is transparent to it.
 
 **DTS Partials** (`config/partials.json` or `fallbacks/partials.json`): Named Handlebars partials loaded per-template and registered with raymond before rendering. Reloaded on DTS reload (`/api/reload`). Partials are available in templates via `{{> partialName}}`.
 
