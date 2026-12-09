@@ -12,7 +12,7 @@ import (
 // not a valid unsigned 64-bit integer.
 func ParseID(s string) (snowflake.ID, bool) {
 	n, err := strconv.ParseUint(s, 10, 64)
-	if err != nil {
+	if err != nil || n == 0 {
 		return 0, false
 	}
 	return snowflake.ID(n), true

@@ -3,6 +3,7 @@ package disgoutil
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"testing"
 
 	"github.com/disgoorg/disgo/rest"
@@ -11,7 +12,7 @@ import (
 )
 
 func TestParseID_Invalid(t *testing.T) {
-	for _, s := range []string{"", "abc", "-1", "99999999999999999999999"} {
+	for _, s := range []string{"", "abc", "-1", "0", "99999999999999999999999"} {
 		if _, ok := ParseID(s); ok {
 			t.Errorf("ParseID(%q) ok=true, want false", s)
 		}
@@ -51,17 +52,41 @@ func TestSlogToLogrus(t *testing.T) {
 	log.SetLevel(log.DebugLevel)
 	defer log.SetLevel(prev)
 
-	NewSlogLogger().Warn("hello", "k", "v")
-	NewSlogLogger().Debug("dbg")
+	l := NewSlogLogger()
+	l.Warn("hello", "k", "v")
+	l.Debug("dbg")
+	l.Info("inf")
+	l.Error("err")
+	l.With("k", "v").WithGroup("g").Info("child", "x", 1, slog.Group("sub", "y", 2), "", "skipped")
 
-	entries := hook.AllEntries()
-	if len(entries) != 2 {
-		t.Fatalf("entries = %d", len(entries))
+	e := hook.AllEntries()
+	if len(e) != 5 {
+		t.Fatalf("entries = %d", len(e))
 	}
-	if entries[0].Level != log.WarnLevel || entries[0].Message != "hello" || entries[0].Data["k"] != "v" {
-		t.Errorf("bad warn entry: %+v", entries[0])
+	want := []log.Level{log.WarnLevel, log.DebugLevel, log.InfoLevel, log.ErrorLevel, log.InfoLevel}
+	for i, w := range want {
+		if e[i].Level != w {
+			t.Errorf("entry %d level = %v, want %v", i, e[i].Level, w)
+		}
 	}
-	if entries[1].Level != log.DebugLevel {
-		t.Errorf("bad debug level: %v", entries[1].Level)
+	if e[0].Message != "hello" || e[0].Data["k"] != "v" {
+		t.Errorf("bad warn entry: %+v", e[0])
+	}
+	d := e[4].Data
+	if d["k"] != "v" || d["g.x"] != int64(1) || d["g.sub.y"] != int64(2) {
+		t.Errorf("bad child fields: %v", d)
+	}
+	if _, ok := d["g."]; ok {
+		t.Errorf("empty key not skipped: %v", d)
+	}
+	if len(d) != 3 {
+		t.Errorf("unexpected fields: %v", d)
+	}
+
+	hook.Reset()
+	log.SetLevel(log.WarnLevel)
+	l.Info("dropped")
+	if n := len(hook.AllEntries()); n != 0 {
+		t.Errorf("below-level record not dropped: %d", n)
 	}
 }

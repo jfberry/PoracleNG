@@ -25,14 +25,33 @@ func (h *logrusHandler) Enabled(_ context.Context, l slog.Level) bool {
 func (h *logrusHandler) Handle(_ context.Context, r slog.Record) error {
 	fields := log.Fields{}
 	for _, a := range h.attrs {
-		fields[a.Key] = a.Value.Resolve().Any()
+		addAttr(fields, "", a)
 	}
 	r.Attrs(func(a slog.Attr) bool {
-		fields[h.prefix+a.Key] = a.Value.Resolve().Any()
+		addAttr(fields, h.prefix, a)
 		return true
 	})
 	log.WithFields(fields).Log(toLogrus(r.Level), r.Message)
 	return nil
+}
+
+// addAttr flattens a (possibly group) attribute into fields as prefix+key.
+func addAttr(fields log.Fields, prefix string, a slog.Attr) {
+	v := a.Value.Resolve()
+	if v.Kind() == slog.KindGroup {
+		p := prefix
+		if a.Key != "" {
+			p += a.Key + "."
+		}
+		for _, ga := range v.Group() {
+			addAttr(fields, p, ga)
+		}
+		return
+	}
+	if a.Key == "" {
+		return
+	}
+	fields[prefix+a.Key] = v.Any()
 }
 
 func (h *logrusHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
