@@ -302,7 +302,7 @@ Each positional scope noun in Task 2.4 maps to a small handler that resolves the
 
 ### Task 3.6: `InteractionCreate` handler
 
-- [ ] In `internal/discordbot/interactions.go` (new file): register an `InteractionCreate` handler on the existing discordgo session.
+- [ ] In `internal/discordbot/interactions.go` (new file): register an `InteractionCreate` handler on the existing Discord gateway client (since ported from discordgo to disgo).
 - [ ] Filter for `MessageComponent` interaction type with `custom_id` prefix `poracle:btn:`.
 - [ ] Parse `(messageID, actionID)`.
 - [ ] Load snapshot from `snapshots.Store`. On miss → respond ephemeral `msg.button.expired`.

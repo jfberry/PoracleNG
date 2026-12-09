@@ -154,6 +154,7 @@ Why split: cleaner branding (alerts and support can have different bot identitie
 
 1. Create a second bot application in the [Discord Developer Portal](https://discord.com/developers/applications). Copy its token.
 2. Enable **Server Members Intent** and **Message Content Intent** on the *command* bot's "Bot" page.
+   The bot also requests the `GUILDS` intent. It is not privileged, so there is nothing to enable. It lets PoracleNG notice when a registered channel or thread is deleted and disable it.
 3. Invite **both** bots to every guild PoracleNG operates in. Grant:
    - Command bot: `View Channel`, `Send Messages`, `Read Message History`, `Manage Roles` (its highest role must outrank any role it manages).
    - Alerts bot: `Send Messages`, `Embed Links`, `Attach Files`, `Send Messages In Threads`, `Read Message History` on each channel it posts to.
@@ -167,7 +168,7 @@ Why split: cleaner branding (alerts and support can have different bot identitie
 
 **What users will see**: two separate DM threads in Discord — alerts arrive from one bot, commands go to the other. Mentioning the command bot in a server channel (`@PoracleCommands !poracle`) is the way to invoke commands; the alerts bot stays silent except when posting alerts.
 
-**Connection retries**: in both single-bot and split-bot mode, temporary Discord gateway failures (such as DNS not being ready after a reboot) are retried 60 seconds after each failed attempt. The HTTP server, webhook processing, API, and Telegram bot start independently of the Discord gateway. Discord commands and gateway-dependent API features become available when it connects. Outbound Discord alerts still require Discord's REST API to be reachable. SIGINT/SIGTERM interrupts the retry wait and shuts down cleanly. Once connected, discordgo handles later reconnections as before.
+**Connection retries**: in both single-bot and split-bot mode, temporary Discord gateway failures (such as DNS not being ready after a reboot) are retried 60 seconds after each failed attempt. The HTTP server, webhook processing, API, and Telegram bot start independently of the Discord gateway. Discord commands and gateway-dependent API features become available when it connects. Outbound Discord alerts still require Discord's REST API to be reachable. SIGINT/SIGTERM interrupts the retry wait and shuts down cleanly. Once connected, disgo handles later reconnections as before.
 
 **Failure modes**: invalid tokens, missing permissions/intents and other non-reconnectable gateway errors are returned without retrying. If `command_token` is set, PoracleNG exits at startup rather than silently falling back to single-bot mode; single-bot mode logs the error and continues. To downgrade back to single-bot operation, remove the `command_token` line and restart.
 
