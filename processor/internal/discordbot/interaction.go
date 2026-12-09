@@ -67,13 +67,12 @@ func (b *Bot) onInteractionCreate(s *discordgo.Session, ic *discordgo.Interactio
 	}
 
 	// Already a thread member? No-op per design.
-	tm, err := s.ThreadMember(threadID, userID, false)
-	if err == nil && tm != nil {
+	if b.isThreadMember(threadID, userID) {
 		respondEphemeral(s, ic, "👌 You're already in this thread.")
 		return
 	}
 
-	if err := s.ThreadMemberAdd(threadID, userID); err != nil {
+	if err := b.addThreadMember(threadID, userID); err != nil {
 		log.Warnf("discord bot: ThreadMemberAdd master=%s thread=%s user=%s: %v", masterID, threadID, userID, err)
 		respondEphemeral(s, ic, "❌ Couldn't add you to the thread — please try again later.")
 		return
@@ -136,4 +135,24 @@ func populateInteractionResponseData(data *discordgo.InteractionResponseData, ms
 	if data.Content == "" && len(data.Embeds) == 0 {
 		data.Content = msg
 	}
+}
+
+// isThreadMember reports whether userID is a member of threadID. A failed
+// lookup (including an ID that is not a snowflake) counts as not a member.
+func (b *Bot) isThreadMember(threadID, userID string) bool {
+	ids, err := parseIDs(threadID, userID)
+	if err != nil {
+		return false
+	}
+	tm, err := b.rest.GetThreadMember(ids[0], ids[1], false)
+	return err == nil && tm != nil
+}
+
+// addThreadMember adds userID to threadID.
+func (b *Bot) addThreadMember(threadID, userID string) error {
+	ids, err := parseIDs(threadID, userID)
+	if err != nil {
+		return err
+	}
+	return b.rest.AddThreadMember(ids[0], ids[1])
 }

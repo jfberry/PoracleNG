@@ -66,7 +66,7 @@ func TestSendReplies_TextRepliesWithReference(t *testing.T) {
 	stub := &messagingRESTStub{}
 	b := &Bot{rest: stub}
 
-	b.sendReplies(nil, guildMessage("111", "222", "333", "444"), []bot.Reply{{Text: "hello", React: "👌"}})
+	b.sendReplies(guildMessage("111", "222", "333", "444"), []bot.Reply{{Text: "hello", React: "👌"}})
 
 	if len(stub.reactions) != 1 || stub.reactions[0] != "222/111/👌" {
 		t.Errorf("reactions = %v", stub.reactions)
@@ -93,7 +93,7 @@ func TestSendReplies_DMReferenceOmitsGuild(t *testing.T) {
 	stub := &messagingRESTStub{}
 	b := &Bot{rest: stub}
 
-	b.sendReplies(nil, guildMessage("111", "222", "", "444"), []bot.Reply{{Text: "hi"}})
+	b.sendReplies(guildMessage("111", "222", "", "444"), []bot.Reply{{Text: "hi"}})
 
 	if len(stub.sent) != 1 {
 		t.Fatalf("sent %d messages, want 1", len(stub.sent))
@@ -108,7 +108,7 @@ func TestSendReplies_SyntheticMessageHasNoReference(t *testing.T) {
 	stub := &messagingRESTStub{}
 	b := &Bot{rest: stub}
 
-	b.sendReplies(nil, guildMessage("", "222", "333", "444"), []bot.Reply{{Text: "x", React: "👌"}})
+	b.sendReplies(guildMessage("", "222", "333", "444"), []bot.Reply{{Text: "x", React: "👌"}})
 
 	if len(stub.reactions) != 0 {
 		t.Errorf("reacted to a synthetic message: %v", stub.reactions)
@@ -122,7 +122,7 @@ func TestSendReplies_DMRedirectFromGuild(t *testing.T) {
 	stub := &messagingRESTStub{dmChannel: 777}
 	b := &Bot{rest: stub}
 
-	b.sendReplies(nil, guildMessage("111", "222", "333", "444"), []bot.Reply{{Text: "secret", IsDM: true}})
+	b.sendReplies(guildMessage("111", "222", "333", "444"), []bot.Reply{{Text: "secret", IsDM: true}})
 
 	if len(stub.dms) != 1 || stub.dms[0] != 444 {
 		t.Fatalf("DM channels created for %v, want [444]", stub.dms)
@@ -137,7 +137,7 @@ func TestSendReplies_AttachmentAndEmbed(t *testing.T) {
 	b := &Bot{rest: stub}
 
 	embedJSON := `{"content":"c","embed":{"title":"T","color":255,"fields":[{"name":"a","value":"b","inline":true}]}}`
-	b.sendReplies(nil, guildMessage("111", "222", "", "444"), []bot.Reply{
+	b.sendReplies(guildMessage("111", "222", "", "444"), []bot.Reply{
 		{Text: "file", Attachment: &bot.Attachment{Filename: "f.txt", Content: []byte("data")}},
 		{Embed: json.RawMessage(embedJSON)},
 	})
@@ -163,7 +163,7 @@ func TestSendReplies_InvalidChannelSendsNothing(t *testing.T) {
 	stub := &messagingRESTStub{}
 	b := &Bot{rest: stub}
 
-	b.sendReplies(nil, guildMessage("111", "not-a-channel", "", "444"), []bot.Reply{{Text: "x", React: "👌"}})
+	b.sendReplies(guildMessage("111", "not-a-channel", "", "444"), []bot.Reply{{Text: "x", React: "👌"}})
 
 	if len(stub.sent)+len(stub.reactions) != 0 {
 		t.Errorf("REST used for an invalid channel: sent=%v reactions=%v", stub.sent, stub.reactions)

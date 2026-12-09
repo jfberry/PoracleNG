@@ -105,9 +105,8 @@ func registerAutocreateHuma(humaAPI huma.API, cfg *config.Config, getBot func() 
 		}
 
 		results := make([]discordbot.SyncOneRuleResult, 0, len(rules))
-		session := bot.Session()
 		for _, r := range rules {
-			results = append(results, bot.SyncOneRule(session, r, opts))
+			results = append(results, bot.SyncOneRule(r, opts))
 		}
 		return &autocreateBodyOutput{Body: map[string]any{"status": "ok", "rules": results}}, nil
 	})

@@ -623,7 +623,7 @@ func (b *Bot) onMessageCreate(s *discordgo.Session, m *discordgo.MessageCreate) 
 		}
 
 		// Try Discord-specific commands first (require discordgo session directly)
-		if b.handleDiscordCommand(s, m, cmd.CommandKey, cmd.Args, cmd.RawArgs, isDM) {
+		if b.handleDiscordCommand(m, cmd.CommandKey, cmd.Args, cmd.RawArgs, isDM) {
 			continue
 		}
 
@@ -742,13 +742,13 @@ func (b *Bot) onMessageCreate(s *discordgo.Session, m *discordgo.MessageCreate) 
 
 		replies := bot.RunLocked(handler, ctx, remainingArgs)
 		replies = bot.ApplyMaintenanceSuffix(replies, b.Dispatcher, tr.T("cmd.maintenance.active_suffix"))
-		b.sendReplies(s, m, replies)
+		b.sendReplies(m, replies)
 	}
 }
 
-// handleDiscordCommand dispatches Discord-specific commands that require the
-// discordgo session directly. Returns true if the command was handled.
-func (b *Bot) handleDiscordCommand(s *discordgo.Session, m *discordgo.MessageCreate, cmdKey string, args, rawArgs []string, isDM bool) bool {
+// handleDiscordCommand dispatches Discord-specific commands that call the
+// Discord API directly. Returns true if the command was handled.
+func (b *Bot) handleDiscordCommand(m *discordgo.MessageCreate, cmdKey string, args, rawArgs []string, isDM bool) bool {
 	switch cmdKey {
 	case "cmd.channel":
 		b.handleChannel(m, args)
@@ -769,17 +769,15 @@ func (b *Bot) handleDiscordCommand(s *discordgo.Session, m *discordgo.MessageCre
 		b.handleEmoji(m, args)
 		return true
 	case "cmd.autocreate":
-		b.handleAutocreate(s, m, args, rawArgs)
+		b.handleAutocreate(m, args, rawArgs)
 		return true
 	default:
 		return false
 	}
 }
 
-// sendReplies sends command replies for m. The session parameter is unused
-// (replies go through the disgo REST client); it stays until the gateway
-// handlers move off discordgo.
-func (b *Bot) sendReplies(_ *discordgo.Session, m *discordgo.MessageCreate, replies []bot.Reply) {
+// sendReplies sends command replies for m through the disgo REST client.
+func (b *Bot) sendReplies(m *discordgo.MessageCreate, replies []bot.Reply) {
 	// Reference the original message so responses show as replies.
 	// Synthetic messages (e.g. autocreate command runs) have no ID —
 	// nothing to react to or reference, and Discord rejects a

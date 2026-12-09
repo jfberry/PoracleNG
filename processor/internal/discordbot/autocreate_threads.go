@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -57,20 +57,20 @@ const (
 	pickerButtonsPerMessage = pickerButtonsPerRow * pickerRowsPerMessage // 25
 )
 
-// buttonStyleFor maps the configured string style to its discordgo
-// constant. Unknown / empty values fall back to SecondaryButton.
-func buttonStyleFor(s string) discordgo.ButtonStyle {
+// buttonStyleFor maps the configured string style to its Discord button
+// style. Unknown / empty values fall back to secondary.
+func buttonStyleFor(s string) discord.ButtonStyle {
 	switch strings.ToLower(s) {
 	case "primary":
-		return discordgo.PrimaryButton
+		return discord.ButtonStylePrimary
 	case "success":
-		return discordgo.SuccessButton
+		return discord.ButtonStyleSuccess
 	case "danger":
-		return discordgo.DangerButton
+		return discord.ButtonStyleDanger
 	case "secondary", "":
-		return discordgo.SecondaryButton
+		return discord.ButtonStyleSecondary
 	default:
-		return discordgo.SecondaryButton
+		return discord.ButtonStyleSecondary
 	}
 }
 
@@ -249,8 +249,8 @@ func (c *threadCache) allMasters() []string {
 // pickers with more threads spill into additional messages with no
 // embed (the embed lives only on the first message).
 type pickerMessage struct {
-	Embeds     []*discordgo.MessageEmbed
-	Components []discordgo.MessageComponent
+	Embeds     []discord.Embed
+	Components []discord.LayoutComponent
 }
 
 // buildPickerMessages chunks threads into one or more Discord messages.
@@ -272,7 +272,7 @@ func buildPickerMessages(masterID string, picker *threadPickerDef, threads []thr
 			Components: chunkButtonsIntoRows(masterID, chunk),
 		}
 		if i == 0 {
-			msg.Embeds = []*discordgo.MessageEmbed{{
+			msg.Embeds = []discord.Embed{{
 				Title:       formatTemplate(picker.EmbedTitle, args),
 				Description: formatTemplate(picker.EmbedDescription, args),
 			}}
@@ -284,20 +284,20 @@ func buildPickerMessages(masterID string, picker *threadPickerDef, threads []thr
 
 // chunkButtonsIntoRows splits one message's worth of threads into
 // ActionsRows of up to pickerButtonsPerRow buttons each.
-func chunkButtonsIntoRows(masterID string, threads []threadCacheEntry) []discordgo.MessageComponent {
-	var rows []discordgo.MessageComponent
+func chunkButtonsIntoRows(masterID string, threads []threadCacheEntry) []discord.LayoutComponent {
+	var rows []discord.LayoutComponent
 	for i := 0; i < len(threads); i += pickerButtonsPerRow {
 		end := min(i+pickerButtonsPerRow, len(threads))
 		rowChunk := threads[i:end]
-		buttons := make([]discordgo.MessageComponent, 0, len(rowChunk))
+		buttons := make([]discord.InteractiveComponent, 0, len(rowChunk))
 		for _, th := range rowChunk {
-			buttons = append(buttons, discordgo.Button{
+			buttons = append(buttons, discord.ButtonComponent{
 				Label:    th.Label,
 				Style:    buttonStyleFor(th.Style),
 				CustomID: encodeThreadJoinID(masterID, th.ThreadID),
 			})
 		}
-		rows = append(rows, discordgo.ActionsRow{Components: buttons})
+		rows = append(rows, discord.ActionRowComponent{Components: buttons})
 	}
 	return rows
 }

@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordroles"
 
 	"github.com/pokemon/poracleng/processor/internal/config"
 	"github.com/pokemon/poracleng/processor/internal/geofence"
@@ -180,7 +180,7 @@ func TestReconcile_DropsMissingChannel(t *testing.T) {
 		},
 	}
 	snap := &guildSnapshot{
-		channels: map[string]*discordgo.Channel{
+		channels: map[string]*discordroles.Channel{
 			"cat-alive": {ID: "cat-alive"},
 			"ch-alive":  {ID: "ch-alive"},
 		},
@@ -217,7 +217,7 @@ func TestReconcile_DropsMissingCategory(t *testing.T) {
 		},
 	}
 	snap := &guildSnapshot{
-		channels: map[string]*discordgo.Channel{
+		channels: map[string]*discordroles.Channel{
 			"ch-alive": {ID: "ch-alive"},
 		},
 	}
@@ -249,7 +249,7 @@ func TestReconcile_PrunesDeadSiblingChannels(t *testing.T) {
 		},
 	}
 	snap := &guildSnapshot{
-		channels: map[string]*discordgo.Channel{
+		channels: map[string]*discordroles.Channel{
 			"ch-master":        {ID: "ch-master"},
 			"ch-sibling-alive": {ID: "ch-sibling-alive"},
 		},
@@ -291,7 +291,7 @@ func TestReconcile_SameLabelAcrossSiblingChannels(t *testing.T) {
 		},
 	}
 	snap := &guildSnapshot{
-		channels: map[string]*discordgo.Channel{
+		channels: map[string]*discordroles.Channel{
 			"ch-a": {ID: "ch-a"},
 			"ch-b": {ID: "ch-b"},
 		},
@@ -408,11 +408,11 @@ func TestSyncRule_ParamsAreOneArgPerElement(t *testing.T) {
 
 func TestGuildSnapshot_FindByName(t *testing.T) {
 	snap := &guildSnapshot{
-		channels: map[string]*discordgo.Channel{
-			"cat1": {ID: "cat1", Name: "Belgium", Type: discordgo.ChannelTypeGuildCategory},
-			"ch1":  {ID: "ch1", Name: "gent_centrum", Type: discordgo.ChannelTypeGuildText, ParentID: "cat1"},
-			"ch2":  {ID: "ch2", Name: "Antwerp", Type: discordgo.ChannelTypeGuildText, ParentID: "cat1"},
-			"ch3":  {ID: "ch3", Name: "top-level", Type: discordgo.ChannelTypeGuildText, ParentID: ""},
+		channels: map[string]*discordroles.Channel{
+			"cat1": {ID: "cat1", Name: "Belgium", Type: discordroles.ChannelCategory},
+			"ch1":  {ID: "ch1", Name: "gent_centrum", Type: discordroles.ChannelText, ParentID: "cat1"},
+			"ch2":  {ID: "ch2", Name: "Antwerp", Type: discordroles.ChannelText, ParentID: "cat1"},
+			"ch3":  {ID: "ch3", Name: "top-level", Type: discordroles.ChannelText, ParentID: ""},
 		},
 		categoriesByLowerName: map[string]string{"belgium": "cat1"},
 		channelsByParentLowerName: map[string]map[string]string{
@@ -456,7 +456,7 @@ func TestGuildSnapshot_FindByName(t *testing.T) {
 // existing channel and the runner to create a duplicate every sync.
 func TestFindChannel_DiscordNameNormalization(t *testing.T) {
 	snap := &guildSnapshot{
-		channels: map[string]*discordgo.Channel{
+		channels: map[string]*discordroles.Channel{
 			"ch1": {ID: "ch1", Name: "canterbury_wincheap", ParentID: "cat1"},
 			"ch2": {ID: "ch2", Name: "gent-centrum", ParentID: "cat1"},
 		},

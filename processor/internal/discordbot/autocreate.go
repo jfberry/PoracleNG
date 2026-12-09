@@ -10,11 +10,14 @@ import (
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/snowflake/v2"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/config"
 	"github.com/pokemon/poracleng/processor/internal/db"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/disgoutil"
 	"github.com/pokemon/poracleng/processor/internal/store"
 )
 
@@ -219,15 +222,15 @@ func (b *Bot) loadChannelTemplates() ([]channelTemplate, error) {
 
 // handleAutocreate handles the !autocreate command.
 // Loads a channel template, creates Discord categories and channels, and registers them.
-func (b *Bot) handleAutocreate(s *discordgo.Session, m *discordgo.MessageCreate, args, rawArgs []string) {
+func (b *Bot) handleAutocreate(m *discordgo.MessageCreate, args, rawArgs []string) {
 	if !bot.IsAdmin(b.Cfg, "discord", m.Author.ID) {
-		s.MessageReactionAdd(m.ChannelID, m.ID, "🙅")
+		_ = b.react(m.ChannelID, m.ID, "🙅")
 		return
 	}
 
 	// Sync subcommand: bulk-run [[autocreate.rules]] entries.
 	if len(args) > 0 && strings.EqualFold(args[0], "sync") {
-		b.handleAutocreateSync(s, m, args[1:])
+		b.handleAutocreateSync(m, args[1:])
 		return
 	}
 
@@ -260,7 +263,7 @@ func (b *Bot) handleAutocreate(s *discordgo.Session, m *discordgo.MessageCreate,
 	}
 
 	if guildID == "" {
-		s.ChannelMessageSend(m.ChannelID, "No guild has been set, either execute inside a channel or specify guild<id>")
+		_, _ = b.sendText(m.ChannelID, "No guild has been set, either execute inside a channel or specify guild<id>")
 		return
 	}
 
@@ -268,15 +271,15 @@ func (b *Bot) handleAutocreate(s *discordgo.Session, m *discordgo.MessageCreate,
 	templates, err := b.loadChannelTemplates()
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			s.ChannelMessageSend(m.ChannelID, "No channel templates defined - create config/channelTemplate.json")
+			_, _ = b.sendText(m.ChannelID, "No channel templates defined - create config/channelTemplate.json")
 		} else {
-			s.ChannelMessageSend(m.ChannelID, fmt.Sprintf("Failed to parse channel template: %v", err))
+			_, _ = b.sendText(m.ChannelID, fmt.Sprintf("Failed to parse channel template: %v", err))
 		}
 		return
 	}
 
 	if len(args) == 0 {
-		s.ChannelMessageSend(m.ChannelID, "Please specify a template name as the first parameter")
+		_, _ = b.sendText(m.ChannelID, "Please specify a template name as the first parameter")
 		return
 	}
 
@@ -297,7 +300,7 @@ func (b *Bot) handleAutocreate(s *discordgo.Session, m *discordgo.MessageCreate,
 	}
 
 	if tmpl == nil {
-		s.ChannelMessageSend(m.ChannelID, "I can't find that channel template! (remember it has to be your first parameter)")
+		_, _ = b.sendText(m.ChannelID, "I can't find that channel template! (remember it has to be your first parameter)")
 		return
 	}
 
@@ -311,9 +314,9 @@ func (b *Bot) handleAutocreate(s *discordgo.Session, m *discordgo.MessageCreate,
 		UserName:  m.Author.Username,
 		ChannelID: m.ChannelID,
 	}
-	rep := newDiscordChannelReporter(s, m.ChannelID)
+	rep := newDiscordChannelReporter(b, m.ChannelID)
 	snap := b.buildGuildSnapshot(guildID)
-	result := b.applyAutocreate(s, actor, snap, tmpl, subArgs, rawSubArgs, guildID, rep, applyAutocreateOptions{
+	result := b.applyAutocreate(actor, snap, tmpl, subArgs, rawSubArgs, guildID, rep, applyAutocreateOptions{
 		ResetOnReuse:          true,
 		RemoveTemplateOrphans: true,
 		DryRun:                false,
@@ -332,7 +335,7 @@ func (b *Bot) handleAutocreate(s *discordgo.Session, m *discordgo.MessageCreate,
 		b.ReloadFunc()
 	}
 
-	s.ChannelMessageSend(m.ChannelID, "Autocreate complete!")
+	_, _ = b.sendText(m.ChannelID, "Autocreate complete!")
 }
 
 // applyAutocreate runs one channelTemplate entry against the supplied args
@@ -352,7 +355,6 @@ func (b *Bot) handleAutocreate(s *discordgo.Session, m *discordgo.MessageCreate,
 // bulk-sync latency (146 fences × 2 lookups = 292 API calls → 1).
 // Callers must pass a non-nil snapshot — see Bot.buildGuildSnapshot.
 func (b *Bot) applyAutocreate(
-	s *discordgo.Session,
 	actor *autocreateActor,
 	snap *guildSnapshot,
 	tmpl *channelTemplate,
@@ -396,28 +398,27 @@ func (b *Bot) applyAutocreate(
 				categoryID = "(dry-run-cat-" + strings.ToLower(categoryName) + ")"
 				snap.addCategory(categoryID, categoryName)
 			} else {
-				createData := discordgo.GuildChannelCreateData{
+				createData := discord.GuildCategoryChannelCreate{
 					Name: categoryName,
-					Type: discordgo.ChannelTypeGuildCategory,
 				}
 
 				if len(tmpl.Definition.Category.Roles) > 0 {
-					overwrites := b.buildPermissionOverwrites(s, guildID, snap, tmpl.Definition.Category.Roles, rawArgs, opts)
+					overwrites := b.buildPermissionOverwrites(guildID, snap, tmpl.Definition.Category.Roles, rawArgs, opts)
 					createData.PermissionOverwrites = overwrites
 				}
 
-				cat, err := s.GuildChannelCreateComplex(guildID, createData)
+				catID, err := b.createGuildChannel(guildID, createData)
 				if err != nil {
 					rep.Error(fmt.Sprintf("Failed to create category %s: %v", categoryName, err))
 					result.Errors = append(result.Errors, err)
 					return result
 				}
 				rep.Info(fmt.Sprintf(">> Creating %s", categoryName))
-				categoryID = cat.ID
+				categoryID = catID
 				// Make the new category visible to subsequent fences in this
 				// sync so they slot into the same category instead of each
 				// creating a duplicate "Aalst" / "Aalst" / "Aalst".
-				snap.addCategory(cat.ID, categoryName)
+				snap.addCategory(catID, categoryName)
 			}
 		}
 	}
@@ -427,27 +428,17 @@ func (b *Bot) applyAutocreate(
 	for _, chDef := range tmpl.Definition.Channels {
 		channelName := formatTemplate(chDef.ChannelName, rawArgs)
 
-		createData := discordgo.GuildChannelCreateData{
-			Name: channelName,
-		}
-
-		switch chDef.ChannelType {
-		case "text", "":
-			createData.Type = discordgo.ChannelTypeGuildText
-		case "voice":
-			createData.Type = discordgo.ChannelTypeGuildVoice
-		}
-
-		if categoryID != "" {
-			createData.ParentID = categoryID
-		}
-
+		var topic string
 		if chDef.Topic != "" {
-			createData.Topic = formatTemplate(chDef.Topic, rawArgs)
+			topic = formatTemplate(chDef.Topic, rawArgs)
 		}
 
+		// Overwrites are built (and any missing role created) before the
+		// reuse check, as before, so a reused channel still creates the
+		// template's roles.
+		var overwrites []discord.PermissionOverwrite
 		if len(chDef.Roles) > 0 {
-			createData.PermissionOverwrites = b.buildPermissionOverwrites(s, guildID, snap, chDef.Roles, rawArgs, opts)
+			overwrites = b.buildPermissionOverwrites(guildID, snap, chDef.Roles, rawArgs, opts)
 		}
 
 		// Reuse an existing channel with the same name under the same
@@ -458,7 +449,7 @@ func (b *Bot) applyAutocreate(
 		// rules from prior runs don't pile up. When false (bulk sync
 		// path default), the existing channel is reused as-is so admin-
 		// tweaked tracking is preserved.
-		var channel *discordgo.Channel
+		var channelID string
 		var channelReused bool
 		// Reuse a channel only when it already lives UNDER THIS CATEGORY, so a
 		// re-run of !autocreate is idempotent. We deliberately do NOT adopt a
@@ -472,15 +463,14 @@ func (b *Bot) applyAutocreate(
 				result.ChannelsReset++
 				rep.Info(fmt.Sprintf(">> Reusing existing channel %s — resetting tracking", channelName))
 				if !opts.DryRun {
-					b.resetChannelTracking(s, existingID)
+					b.resetChannelTracking(existingID)
 				}
 			} else {
 				result.ChannelsReused++
 				rep.Info(fmt.Sprintf(">> Reusing existing channel %s — tracking left alone", channelName))
 			}
-			// Snapshot already has the full channel metadata — no need to
-			// re-fetch via s.Channel(existingID).
-			channel = snap.channels[existingID]
+			// The snapshot already holds the channel — no need to re-fetch it.
+			channelID = existingID
 			channelReused = true
 		} else {
 			result.ChannelsCreated++
@@ -490,25 +480,29 @@ func (b *Bot) applyAutocreate(
 				// run, and so subsequent fences see this channel under its
 				// parent category instead of "would-create"-ing a duplicate.
 				dryID := "(dry-run-ch-" + strings.ToLower(channelName) + ")"
-				channel = &discordgo.Channel{ID: dryID, Name: channelName, ParentID: categoryID, Type: discordgo.ChannelTypeGuildText}
+				channelID = dryID
 				snap.addChannel(dryID, categoryID, channelName)
 			} else {
-				ch, err := s.GuildChannelCreateComplex(guildID, createData)
+				createData, err := channelCreateData(chDef.ChannelType, channelName, topic, categoryID, overwrites)
+				var newID string
+				if err == nil {
+					newID, err = b.createGuildChannel(guildID, createData)
+				}
 				if err != nil {
 					rep.Warn(fmt.Sprintf("Failed to create channel %s: %v", channelName, err))
 					result.Errors = append(result.Errors, err)
 					continue
 				}
 				rep.Info(fmt.Sprintf(">> Creating %s", channelName))
-				channel = ch
-				snap.addChannel(ch.ID, categoryID, channelName)
+				channelID = newID
+				snap.addChannel(newID, categoryID, channelName)
 			}
 		}
 
-		result.ChannelIDs[channelName] = channel.ID
+		result.ChannelIDs[channelName] = channelID
 		// The first channel processed is the canonical master channel.
 		if result.MasterChannelID == "" {
-			result.MasterChannelID = channel.ID
+			result.MasterChannelID = channelID
 		}
 
 		// No control type — plain channel, skip registration. The thread
@@ -548,7 +542,7 @@ func (b *Bot) applyAutocreate(
 				var targetID, targetType, targetName string
 
 				if chDef.ControlType == "bot" {
-					targetID = channel.ID
+					targetID = channelID
 					targetType = bot.TypeDiscordChannel
 					targetName = formatTemplate(chDef.ChannelName, subArgsUnder)
 				} else {
@@ -558,14 +552,14 @@ func (b *Bot) applyAutocreate(
 						webhookName = formatTemplate(chDef.WebhookName, subArgsUnder)
 					}
 
-					wh, err := s.WebhookCreate(channel.ID, bot.PoracleWebhookName, "")
+					wh, err := b.createWebhook(channelID, bot.PoracleWebhookName)
 					if err != nil {
 						rep.Warn(fmt.Sprintf("Failed to create webhook for %s: %v", channelName, err))
 						result.Errors = append(result.Errors, err)
 						continue
 					}
 
-					targetID = fmt.Sprintf("https://discord.com/api/webhooks/%s/%s", wh.ID, wh.Token)
+					targetID = formatWebhookURL(disgoutil.IDString(wh.ID()), wh.Token)
 					targetType = bot.TypeWebhook
 					targetName = webhookName
 				}
@@ -610,7 +604,7 @@ func (b *Bot) applyAutocreate(
 				for _, cmdText := range chDef.Commands {
 					expanded := formatTemplate(cmdText, quotedSubArgs)
 					rep.Info(fmt.Sprintf(">>> Executing %s", expanded))
-					b.runOneAutocreateCommand(s, actor, rep, guildID, targetID, targetName, targetType, expanded)
+					b.runOneAutocreateCommand(actor, rep, guildID, targetID, targetName, targetType, expanded)
 				}
 			}
 		} else {
@@ -629,9 +623,9 @@ func (b *Bot) applyAutocreate(
 		// Both functions respect opts.DryRun internally so a preview run
 		// surfaces would-create / would-refresh entries without touching
 		// Discord or the cache.
-		threadEntries := b.createThreadsForChannel(s, actor, rep, guildID, channel.ID, chDef, subArgsUnder, opts, &result)
+		threadEntries := b.createThreadsForChannel(actor, rep, guildID, channelID, chDef, subArgsUnder, opts, &result)
 		if chDef.ThreadPicker != nil {
-			b.emitPickerPost(s, rep, channel.ID, chDef.ThreadPicker, threadEntries, subArgsUnder, opts, &result)
+			b.emitPickerPost(rep, channelID, chDef.ThreadPicker, threadEntries, subArgsUnder, opts, &result)
 		}
 		if len(threadEntries) > 0 {
 			labelMap := result.ThreadIDs[channelName]
@@ -672,7 +666,7 @@ func reportCommandFailures(rep reporter, expanded string, replies []bot.Reply) {
 // rep is used to surface unknown-command and failed-command warnings in
 // both interactive and bulk paths (the bulk path has no Discord channel
 // to send to directly).
-func (b *Bot) runOneAutocreateCommand(s *discordgo.Session, actor *autocreateActor, rep reporter, guildID, targetID, targetName, targetType, expanded string) {
+func (b *Bot) runOneAutocreateCommand(actor *autocreateActor, rep reporter, guildID, targetID, targetName, targetType, expanded string) {
 	parsed := b.Parser.Parse(b.Cfg.Discord.Prefix + expanded)
 	for _, pc := range parsed {
 		handler := b.Registry.Lookup(pc.CommandKey)
@@ -764,7 +758,7 @@ func (b *Bot) runOneAutocreateCommand(s *discordgo.Session, actor *autocreateAct
 				ChannelID: actor.ChannelID,
 				Author:    &discordgo.User{ID: actor.UserID, Username: actor.UserName},
 			}}
-			b.sendReplies(s, synth, rest)
+			b.sendReplies(synth, rest)
 		}
 	}
 }
@@ -781,7 +775,6 @@ func (b *Bot) runOneAutocreateCommand(s *discordgo.Session, actor *autocreateAct
 // result, when non-nil, is incremented for each successfully executed
 // thread command (so the caller's summary reports an accurate total).
 func (b *Bot) createThreadsForChannel(
-	s *discordgo.Session,
 	actor *autocreateActor,
 	rep reporter,
 	guildID, masterChannelID string,
@@ -850,12 +843,7 @@ func (b *Bot) createThreadsForChannel(
 				threadID = "(dry-run)"
 				// Fall through to the entry-creation block below.
 			} else {
-				created, err := s.ThreadStartComplex(masterChannelID, &discordgo.ThreadStart{
-					Name:                threadName,
-					Type:                discordgo.ChannelTypeGuildPrivateThread,
-					AutoArchiveDuration: 10080,
-					Invitable:           false,
-				})
+				created, err := b.createPrivateThread(masterChannelID, threadName)
 				if err != nil {
 					rep.Warn(fmt.Sprintf("❌ Failed to create thread %s: %v", threadName, err))
 					if result != nil {
@@ -863,7 +851,7 @@ func (b *Bot) createThreadsForChannel(
 					}
 					continue
 				}
-				threadID = created.ID
+				threadID = created
 				rep.Info(fmt.Sprintf("✅ Created private thread %s (%s)", threadName, threadID))
 			}
 		}
@@ -905,7 +893,7 @@ func (b *Bot) createThreadsForChannel(
 			for _, cmdText := range th.Commands {
 				expanded := formatTemplate(cmdText, quotedThreadArgs)
 				rep.Info(fmt.Sprintf(">>> [%s] %s", threadName, expanded))
-				b.runOneAutocreateCommand(s, actor, rep, guildID, threadID, threadName, bot.TypeDiscordThread, expanded)
+				b.runOneAutocreateCommand(actor, rep, guildID, threadID, threadName, bot.TypeDiscordThread, expanded)
 			}
 		}
 
@@ -950,7 +938,7 @@ func (b *Bot) createThreadsForChannel(
 			if err := db.DeleteHumanAndTracking(b.DB, e.ThreadID); err != nil {
 				log.Warnf("discord bot: autocreate remove template-orphan thread %s tracking: %v", e.ThreadID, err)
 			}
-			if _, err := s.ChannelDelete(e.ThreadID); err != nil {
+			if err := b.deleteChannel(e.ThreadID); err != nil {
 				log.Warnf("discord bot: autocreate remove template-orphan thread %s: %v", e.ThreadID, err)
 			}
 			b.threadCache.removeThreadByLabel(masterChannelID, e.Label)
@@ -968,10 +956,10 @@ func (b *Bot) createThreadsForChannel(
 }
 
 // buildPermissionOverwrites resolves role names to IDs and builds permission overwrites.
-// snap is used to avoid a per-call s.GuildRoles round-trip — the snapshot is built once
+// snap is used to avoid a per-call GetRoles round-trip — the snapshot is built once
 // per sync in buildGuildSnapshot and passed down through applyAutocreate.
-func (b *Bot) buildPermissionOverwrites(s *discordgo.Session, guildID string, snap *guildSnapshot, roles []roleEntry, args []string, opts applyAutocreateOptions) []*discordgo.PermissionOverwrite {
-	var overwrites []*discordgo.PermissionOverwrite
+func (b *Bot) buildPermissionOverwrites(guildID string, snap *guildSnapshot, roles []roleEntry, args []string, opts applyAutocreateOptions) []discord.PermissionOverwrite {
+	var overwrites []discord.PermissionOverwrite
 
 	for _, role := range roles {
 		roleName := formatTemplate(role.Name, args)
@@ -988,25 +976,29 @@ func (b *Bot) buildPermissionOverwrites(s *discordgo.Session, guildID string, sn
 				log.Infof("discord bot: autocreate [dry-run] would create role %s in guild %s", roleName, guildID)
 				continue
 			}
-			newRole, err := s.GuildRoleCreate(guildID, &discordgo.RoleParams{
-				Name: roleName,
-			})
+			newRoleID, err := b.createRole(guildID, roleName)
 			if err != nil {
 				log.Warnf("discord bot: autocreate create role %s: %v", roleName, err)
 				continue
 			}
-			roleID = newRole.ID
+			roleID = newRoleID
 			// Push the new role into the snapshot so subsequent fences in
 			// the same sync see it and don't attempt a duplicate create.
 			snap.addRole(roleID, roleName)
 		}
 
+		rid, ok := disgoutil.ParseID(roleID)
+		if !ok {
+			// Not a snowflake, so no such role on Discord: skip the
+			// overwrite, as a failed role create does.
+			log.Warnf("discord bot: autocreate role %s has invalid id %q", roleName, roleID)
+			continue
+		}
 		allow, deny := computePermissions(role)
-		overwrites = append(overwrites, &discordgo.PermissionOverwrite{
-			ID:    roleID,
-			Type:  discordgo.PermissionOverwriteTypeRole,
-			Allow: allow,
-			Deny:  deny,
+		overwrites = append(overwrites, discord.RolePermissionOverwrite{
+			RoleID: rid,
+			Allow:  discord.Permissions(allow),
+			Deny:   discord.Permissions(deny),
 		})
 	}
 
@@ -1070,7 +1062,7 @@ func computePermissions(role roleEntry) (allow, deny int64) {
 // needed (because the thread count shrank) are deleted. Each step is
 // best-effort — a single failure logs and moves on so subsequent chunks
 // still get a chance.
-func (b *Bot) emitPickerPost(s *discordgo.Session, rep reporter, masterChannelID string, picker *threadPickerDef, entries []threadCacheEntry, args []string, opts applyAutocreateOptions, result *applyAutocreateResult) {
+func (b *Bot) emitPickerPost(rep reporter, masterChannelID string, picker *threadPickerDef, entries []threadCacheEntry, args []string, opts applyAutocreateOptions, result *applyAutocreateResult) {
 	if picker == nil || len(entries) == 0 {
 		return
 	}
@@ -1130,11 +1122,11 @@ func (b *Bot) emitPickerPost(s *discordgo.Session, rep reporter, masterChannelID
 	for i, msg := range messages {
 		// Try to edit the corresponding existing message.
 		if i < len(existingIDs) && existingIDs[i] != "" {
+			// A chunk without an embed sends "embeds":null (a pointer to a
+			// nil slice), as discordgo did, which clears any old embed.
 			embedsCopy := msg.Embeds
 			componentsCopy := msg.Components
-			_, err := s.ChannelMessageEditComplex(&discordgo.MessageEdit{
-				Channel:    masterChannelID,
-				ID:         existingIDs[i],
+			err := b.editMessage(masterChannelID, existingIDs[i], discord.MessageUpdate{
 				Embeds:     &embedsCopy,
 				Components: &componentsCopy,
 			})
@@ -1145,7 +1137,7 @@ func (b *Bot) emitPickerPost(s *discordgo.Session, rep reporter, masterChannelID
 			log.Warnf("discord bot: edit picker %s/%s failed (%v) — posting fresh", masterChannelID, existingIDs[i], err)
 		}
 		// Send fresh.
-		sent, err := s.ChannelMessageSendComplex(masterChannelID, &discordgo.MessageSend{
+		sent, err := b.sendMessage(masterChannelID, discord.MessageCreate{
 			Embeds:     msg.Embeds,
 			Components: msg.Components,
 		})
@@ -1153,7 +1145,7 @@ func (b *Bot) emitPickerPost(s *discordgo.Session, rep reporter, masterChannelID
 			log.Warnf("discord bot: post picker chunk %d in %s: %v", i, masterChannelID, err)
 			continue
 		}
-		newIDs = append(newIDs, sent.ID)
+		newIDs = append(newIDs, disgoutil.IDString(sent.ID))
 	}
 
 	// Delete stale messages from a previous run that have no chunk now.
@@ -1161,7 +1153,7 @@ func (b *Bot) emitPickerPost(s *discordgo.Session, rep reporter, masterChannelID
 		if existingIDs[i] == "" {
 			continue
 		}
-		if err := s.ChannelMessageDelete(masterChannelID, existingIDs[i]); err != nil {
+		if err := b.deleteMessage(masterChannelID, existingIDs[i]); err != nil {
 			log.Warnf("discord bot: delete stale picker %s/%s: %v", masterChannelID, existingIDs[i], err)
 		}
 	}
@@ -1174,7 +1166,7 @@ func (b *Bot) emitPickerPost(s *discordgo.Session, rep reporter, masterChannelID
 
 	// Pin the first message only — that's where the embed lives.
 	if picker.Pinned && len(newIDs) > 0 {
-		if err := s.ChannelMessagePin(masterChannelID, newIDs[0]); err != nil {
+		if err := b.pinMessage(masterChannelID, newIDs[0]); err != nil {
 			log.Warnf("discord bot: pin picker %s/%s: %v", masterChannelID, newIDs[0], err)
 		}
 	}
@@ -1186,11 +1178,11 @@ func (b *Bot) emitPickerPost(s *discordgo.Session, rep reporter, masterChannelID
 // keyed by the webhook URL) — and removes those webhooks. The channel
 // itself is left in Discord. Used when !autocreate reuses an existing
 // channel so the template's commands re-apply to a clean slate.
-func (b *Bot) resetChannelTracking(s *discordgo.Session, channelID string) {
+func (b *Bot) resetChannelTracking(channelID string) {
 	// Errors are already logged by cascadeChannelDelete; reset is a
 	// best-effort path with no caller summary to populate, so we can
 	// safely discard the returned slice here.
-	_ = b.cascadeChannelDelete(s, channelID, false)
+	_ = b.cascadeChannelDelete(channelID, false)
 }
 
 // cascadeChannelDelete removes Poracle's DB and Discord state for a single
@@ -1208,9 +1200,9 @@ func (b *Bot) resetChannelTracking(s *discordgo.Session, channelID string) {
 // per-fence results (the runner shows them in result.Errors). Each error
 // is also logged. Partial cascades are preferable to leaving corrupt
 // state, so each step continues past errors in earlier ones.
-func (b *Bot) cascadeChannelDelete(s *discordgo.Session, channelID string, deleteChannel bool) []error {
+func (b *Bot) cascadeChannelDelete(channelID string, deleteChannel bool) []error {
 	var errs []error
-	webhooks, err := s.ChannelWebhooks(channelID)
+	webhooks, err := b.channelWebhooks(channelID)
 	if err != nil {
 		log.Warnf("discord bot: autocreate list webhooks on %s: %v", channelID, err)
 		errs = append(errs, fmt.Errorf("list webhooks on %s: %w", channelID, err))
@@ -1218,17 +1210,18 @@ func (b *Bot) cascadeChannelDelete(s *discordgo.Session, channelID string, delet
 	for _, wh := range webhooks {
 		// Only touch webhooks Poracle created (named "Poracle"). Leaves any
 		// third-party webhooks the operator may have added alone.
-		if wh.Name != bot.PoracleWebhookName {
+		if wh == nil || wh.Name() != bot.PoracleWebhookName {
 			continue
 		}
-		url := fmt.Sprintf("https://discord.com/api/webhooks/%s/%s", wh.ID, wh.Token)
+		whID := disgoutil.IDString(wh.ID())
+		url := formatWebhookURL(whID, webhookToken(wh))
 		if err := db.DeleteHumanAndTracking(b.DB, url); err != nil {
-			log.Warnf("discord bot: autocreate delete webhook %s tracking: %v", wh.ID, err)
-			errs = append(errs, fmt.Errorf("delete webhook %s tracking: %w", wh.ID, err))
+			log.Warnf("discord bot: autocreate delete webhook %s tracking: %v", whID, err)
+			errs = append(errs, fmt.Errorf("delete webhook %s tracking: %w", whID, err))
 		}
-		if err := s.WebhookDelete(wh.ID); err != nil {
-			log.Warnf("discord bot: autocreate delete webhook %s: %v", wh.ID, err)
-			errs = append(errs, fmt.Errorf("delete webhook %s: %w", wh.ID, err))
+		if err := b.rest.DeleteWebhook(wh.ID()); err != nil {
+			log.Warnf("discord bot: autocreate delete webhook %s: %v", whID, err)
+			errs = append(errs, fmt.Errorf("delete webhook %s: %w", whID, err))
 		}
 	}
 	if err := db.DeleteHumanAndTracking(b.DB, channelID); err != nil {
@@ -1236,7 +1229,7 @@ func (b *Bot) cascadeChannelDelete(s *discordgo.Session, channelID string, delet
 		errs = append(errs, fmt.Errorf("delete channel %s tracking: %w", channelID, err))
 	}
 	if deleteChannel {
-		if _, err := s.ChannelDelete(channelID); err != nil {
+		if err := b.deleteChannel(channelID); err != nil {
 			log.Warnf("discord bot: autocreate delete Discord channel %s: %v", channelID, err)
 			errs = append(errs, fmt.Errorf("delete Discord channel %s: %w", channelID, err))
 		}
@@ -1267,20 +1260,20 @@ func quoteForCommand(args []string) []string {
 }
 
 // discordChannelReporter implements reporter by sending each message to a
-// Discord channel via the active session. Used by the interactive
+// Discord channel through the bot's REST client. Used by the interactive
 // !autocreate path so the user sees live progress in the channel.
 type discordChannelReporter struct {
-	s         *discordgo.Session
+	b         *Bot
 	channelID string
 }
 
-func newDiscordChannelReporter(s *discordgo.Session, channelID string) reporter {
-	return &discordChannelReporter{s: s, channelID: channelID}
+func newDiscordChannelReporter(b *Bot, channelID string) reporter {
+	return &discordChannelReporter{b: b, channelID: channelID}
 }
 
-func (r *discordChannelReporter) Info(msg string)  { r.s.ChannelMessageSend(r.channelID, msg) }
-func (r *discordChannelReporter) Warn(msg string)  { r.s.ChannelMessageSend(r.channelID, msg) }
-func (r *discordChannelReporter) Error(msg string) { r.s.ChannelMessageSend(r.channelID, msg) }
+func (r *discordChannelReporter) Info(msg string)  { _, _ = r.b.sendText(r.channelID, msg) }
+func (r *discordChannelReporter) Warn(msg string)  { _, _ = r.b.sendText(r.channelID, msg) }
+func (r *discordChannelReporter) Error(msg string) { _, _ = r.b.sendText(r.channelID, msg) }
 
 // handleAutocreateSync runs bulk syncs over [[autocreate.rules]]. Admin-
 // only (gated by handleAutocreate's preamble). Arg shape:
@@ -1289,7 +1282,7 @@ func (r *discordChannelReporter) Error(msg string) { r.s.ChannelMessageSend(r.ch
 //	                       translatable, order-independent)
 //
 // Empty rule name = run every rule in turn.
-func (b *Bot) handleAutocreateSync(s *discordgo.Session, m *discordgo.MessageCreate, args []string) {
+func (b *Bot) handleAutocreateSync(m *discordgo.MessageCreate, args []string) {
 	tr := b.Translations.For(b.Cfg.General.Locale)
 
 	var ruleName string
@@ -1307,7 +1300,7 @@ func (b *Bot) handleAutocreateSync(s *discordgo.Session, m *discordgo.MessageCre
 			opts.Force = true
 		default:
 			if ruleName != "" {
-				s.ChannelMessageSend(m.ChannelID, fmt.Sprintf("Unknown argument: %s", a))
+				_, _ = b.sendText(m.ChannelID, fmt.Sprintf("Unknown argument: %s", a))
 				return
 			}
 			ruleName = a
@@ -1324,22 +1317,22 @@ func (b *Bot) handleAutocreateSync(s *discordgo.Session, m *discordgo.MessageCre
 			}
 		}
 		if match == nil {
-			s.ChannelMessageSend(m.ChannelID, fmt.Sprintf("No autocreate rule named %q", ruleName))
+			_, _ = b.sendText(m.ChannelID, fmt.Sprintf("No autocreate rule named %q", ruleName))
 			return
 		}
 		rules = []config.AutocreateRule{*match}
 	}
 
 	if len(rules) == 0 {
-		s.ChannelMessageSend(m.ChannelID, "No [[autocreate.rules]] configured")
+		_, _ = b.sendText(m.ChannelID, "No [[autocreate.rules]] configured")
 		return
 	}
 
 	for _, r := range rules {
-		s.ChannelMessageSend(m.ChannelID, fmt.Sprintf(">> Sync %s (dry-run=%v reset=%v removals=%v force=%v)",
+		_, _ = b.sendText(m.ChannelID, fmt.Sprintf(">> Sync %s (dry-run=%v reset=%v removals=%v force=%v)",
 			r.Name, opts.DryRun, opts.Reset, opts.Removals, opts.Force))
-		result := b.SyncOneRule(s, r, opts)
-		s.ChannelMessageSend(m.ChannelID, formatSyncSummary(result))
+		result := b.SyncOneRule(r, opts)
+		_, _ = b.sendText(m.ChannelID, formatSyncSummary(result))
 	}
 }
 
@@ -1399,4 +1392,116 @@ func formatSyncSummary(r SyncOneRuleResult) string {
 		b.WriteString("(dry run — nothing was changed)\n")
 	}
 	return b.String()
+}
+
+// channelCreateData builds the create payload for one template channel.
+// "voice" makes a voice channel; any other type (including "" and "text")
+// makes a text channel, as discordgo's zero channel type did. A voice
+// channel has no topic field in disgo's payload. A parent that is not a
+// snowflake is an error (no such category), so no request is made.
+func channelCreateData(channelType, name, topic, parentID string, overwrites []discord.PermissionOverwrite) (discord.GuildChannelCreate, error) {
+	var parent snowflake.ID
+	if parentID != "" {
+		id, ok := disgoutil.ParseID(parentID)
+		if !ok {
+			return nil, fmt.Errorf("%w: parent %q", errUnknownID, parentID)
+		}
+		parent = id
+	}
+	if channelType == "voice" {
+		return discord.GuildVoiceChannelCreate{
+			Name:                 name,
+			ParentID:             parent,
+			PermissionOverwrites: overwrites,
+		}, nil
+	}
+	return discord.GuildTextChannelCreate{
+		Name:                 name,
+		Topic:                topic,
+		ParentID:             parent,
+		PermissionOverwrites: overwrites,
+	}, nil
+}
+
+// createGuildChannel creates a channel or category in guildID and returns
+// its ID.
+func (b *Bot) createGuildChannel(guildID string, data discord.GuildChannelCreate) (string, error) {
+	ids, err := parseIDs(guildID)
+	if err != nil {
+		return "", err
+	}
+	ch, err := b.rest.CreateGuildChannel(ids[0], data)
+	if err != nil {
+		return "", err
+	}
+	if ch == nil {
+		return "", fmt.Errorf("discord: create channel in %s: empty response", guildID)
+	}
+	return disgoutil.IDString(ch.ID()), nil
+}
+
+// createRole creates a role with only a name set and returns its ID.
+func (b *Bot) createRole(guildID, name string) (string, error) {
+	ids, err := parseIDs(guildID)
+	if err != nil {
+		return "", err
+	}
+	role, err := b.rest.CreateRole(ids[0], discord.RoleCreate{Name: name})
+	if err != nil {
+		return "", err
+	}
+	if role == nil {
+		return "", fmt.Errorf("discord: create role in %s: empty response", guildID)
+	}
+	return disgoutil.IDString(role.ID), nil
+}
+
+// createPrivateThread starts a private thread under channelID that
+// auto-archives after a week and that members cannot invite others to.
+func (b *Bot) createPrivateThread(channelID, name string) (string, error) {
+	ids, err := parseIDs(channelID)
+	if err != nil {
+		return "", err
+	}
+	invitable := false
+	th, err := b.rest.CreateThread(ids[0], discord.GuildPrivateThreadCreate{
+		Name:                name,
+		AutoArchiveDuration: discord.AutoArchiveDuration1w,
+		Invitable:           &invitable,
+	})
+	if err != nil {
+		return "", err
+	}
+	if th == nil {
+		return "", fmt.Errorf("discord: create thread in %s: empty response", channelID)
+	}
+	return disgoutil.IDString(th.ID()), nil
+}
+
+// deleteChannel deletes a channel, category or thread.
+func (b *Bot) deleteChannel(channelID string) error {
+	ids, err := parseIDs(channelID)
+	if err != nil {
+		return err
+	}
+	return b.rest.DeleteChannel(ids[0])
+}
+
+// editMessage edits a message.
+func (b *Bot) editMessage(channelID, messageID string, update discord.MessageUpdate) error {
+	ids, err := parseIDs(channelID, messageID)
+	if err != nil {
+		return err
+	}
+	_, err = b.rest.UpdateMessage(ids[0], ids[1], update)
+	return err
+}
+
+// pinMessage pins a message in its channel.
+func (b *Bot) pinMessage(channelID, messageID string) error {
+	ids, err := parseIDs(channelID, messageID)
+	if err != nil {
+		return err
+	}
+	return b.rest.PinMessage(ids[0], ids[1])
 }
