@@ -2,7 +2,6 @@ package discordbot
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -364,7 +363,7 @@ func TestReconcileSingleUser_MemberKeepsRoleAndName(t *testing.T) {
 func TestReconcileSingleUser_OtherErrorSkipsGuild(t *testing.T) {
 	errs := map[string]error{
 		"500":                 &rest.Error{Response: &http.Response{StatusCode: 500}},
-		"rate limiter closed": errors.New("rate limiter closed"),
+		"rate limiter closed": rest.ErrRateLimiterClosed,
 	}
 	for _, mode := range []string{"disable-user", "delete"} {
 		for name, lookupErr := range errs {
