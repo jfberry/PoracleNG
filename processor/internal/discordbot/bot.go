@@ -7,11 +7,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/disgoorg/disgo"
@@ -22,6 +24,7 @@ import (
 	"github.com/disgoorg/disgo/gateway"
 	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/snowflake/v2"
+	"github.com/gorilla/websocket"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/pokemon/poracleng/processor"
@@ -70,6 +73,19 @@ type Bot struct {
 	// applied to the gateway cache. See onReady.
 	readyCh   chan struct{}
 	readyOnce sync.Once
+
+	// connect opens the gateway, building the client on first use. Set by
+	// New; the startup loop and the reconnect loop both call it.
+	connect func(ctx context.Context) error
+
+	// lifeCtx ends when Close begins (lifeCancel), stopping a reconnect
+	// loop before the gateway is closed.
+	lifeCtx    context.Context
+	lifeCancel context.CancelFunc
+
+	// reconnecting is set while a reconnect loop runs, so a second
+	// permanent stop never starts another one.
+	reconnecting atomic.Bool
 
 	// clickCooldown tracks per-(user, message, button) click times so
 	// repeated clicks within 5 seconds get a "slow down" reply instead
@@ -174,7 +190,7 @@ func (b *Bot) newGatewayClient(token, activity string) (*disgobot.Client, error)
 		disgobot.WithGatewayConfigOpts(gatewayConfigOpts(activity)...),
 		disgobot.WithCacheConfigOpts(cache.WithCaches(gatewayCacheFlags)),
 		disgobot.WithEventManagerConfigOpts(disgobot.WithAsyncEventsEnabled()),
-		disgobot.WithGatewayCloseHandler(onGatewayClosed),
+		disgobot.WithGatewayCloseHandler(b.onGatewayClosed),
 		disgobot.WithEventListenerFunc(recoverHandler("READY", b.onReady)),
 		disgobot.WithEventListenerFunc(recoverHandler("MESSAGE_CREATE", b.onMessageCreate)),
 		disgobot.WithEventListenerFunc(recoverHandler("GUILD_MEMBER_UPDATE", b.onGuildMemberUpdate)),
@@ -239,17 +255,74 @@ func (b *Bot) startupIdentity(ctx context.Context, timeout time.Duration) (appID
 // onGatewayClosed runs when the gateway stops for good: disgo reconnects and
 // resumes on its own, and gives up only on a close code Discord marks as not
 // reconnectable (bad token, disallowed intents, ...) or a payload it cannot
-// decode.
-func onGatewayClosed(_ gateway.Gateway, err error) {
-	if err != nil {
-		log.Errorf("Discord gateway closed and will not reconnect: %v — commands and reconciliation are stopped until restart", err)
+// decode. discordgo kept retrying, so unless the bot is shutting down this
+// posts an admin notice and runs the connect loop again (retryUntilConnected,
+// every reconnectRetryInterval) until it connects or Close begins. Only one
+// reconnect loop runs at a time.
+func (b *Bot) onGatewayClosed(_ gateway.Gateway, err error) {
+	if b.shuttingDown() || b.connect == nil {
+		return
 	}
+	if !b.reconnecting.CompareAndSwap(false, true) {
+		log.Warnf("Discord gateway closed (%v) while a reconnect is already running", err)
+		return
+	}
+	log.Errorf("Discord gateway closed and will not reconnect on its own: %v — retrying every %s until it connects", err, reconnectRetryInterval)
+	b.PostAdminNotice(fmt.Sprintf(
+		":warning: The Discord gateway stopped (%s). Commands, buttons and role reconciliation are paused; reconnecting every %s.",
+		gatewayStopReason(err), reconnectRetryInterval))
+	go b.reconnectLoop()
+}
+
+// reconnectLoop runs retryUntilConnected under the bot's lifetime and clears
+// the reconnecting flag when it ends.
+func (b *Bot) reconnectLoop() {
+	defer b.reconnecting.Store(false)
+	base := b.lifeCtx
+	if base == nil {
+		base = context.Background()
+	}
+	ctx, cancel := context.WithCancel(base)
+	defer cancel()
+	if b.stopCh != nil {
+		go func() {
+			select {
+			case <-b.stopCh:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
+	if err := retryUntilConnected(ctx, b.connect); err != nil {
+		log.Infof("Discord gateway reconnect stopped: %v", err)
+		return
+	}
+	log.Info("Discord gateway reconnected")
+}
+
+// gatewayStopReason describes why the gateway stopped: the close code and
+// text, or the error.
+func gatewayStopReason(err error) string {
+	var closeErr *websocket.CloseError
+	if errors.As(err, &closeErr) {
+		if closeErr.Text != "" {
+			return fmt.Sprintf("close code %d: %s", closeErr.Code, closeErr.Text)
+		}
+		return fmt.Sprintf("close code %d", closeErr.Code)
+	}
+	if err == nil {
+		return "no error reported"
+	}
+	return err.Error()
 }
 
 // New creates and starts a Discord bot, retrying transient gateway failures until
 // connected or ctx is cancelled. Returns the bot (for shutdown) or an error.
 func New(ctx context.Context, cfg Config) (*Bot, error) {
+	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	b := &Bot{
+		lifeCtx:       lifeCtx,
+		lifeCancel:    lifeCancel,
 		BotDeps:       cfg.BotDeps,
 		readyCh:       make(chan struct{}),
 		rest:          newRESTClient(cfg.Token),
@@ -296,7 +369,7 @@ func New(ctx context.Context, cfg Config) (*Bot, error) {
 	// The client is built inside the retried step: building it looks up the
 	// gateway URL over REST, which fails like a connection does while the
 	// network is down.
-	open := func() error {
+	b.connect = func(ctx context.Context) error {
 		if b.client == nil {
 			client, err := b.newGatewayClient(cfg.Token, cfg.Cfg.Discord.Activity)
 			if err != nil {
@@ -306,7 +379,8 @@ func New(ctx context.Context, cfg Config) (*Bot, error) {
 		}
 		return b.client.OpenGateway(ctx)
 	}
-	if err := openWithRetry(ctx, open); err != nil {
+	if err := openWithRetry(ctx, func() error { return b.connect(ctx) }); err != nil {
+		lifeCancel()
 		b.closeGateway()
 		b.CloseREST()
 		return nil, err
@@ -639,6 +713,9 @@ func (b *Bot) PostAdminNoticeThrottled(key, msg string, ttl time.Duration) {
 func (b *Bot) Close() {
 	if b.stopCh != nil {
 		close(b.stopCh)
+	}
+	if b.lifeCancel != nil {
+		b.lifeCancel()
 	}
 	b.reconciliation.Stop()
 	if b.stopKeepAlive != nil {

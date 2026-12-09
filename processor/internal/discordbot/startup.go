@@ -19,26 +19,52 @@ import (
 
 const gatewayRetryInterval = time.Minute
 
+// reconnectRetryInterval is the wait between attempts of the reconnect loop
+// (retryUntilConnected). A var so tests can shorten it.
+var reconnectRetryInterval = gatewayRetryInterval
+
 // openWithRetry covers the initial connection. disgo's gateway Open already
 // retries a dropped or refused connection with backoff until ctx ends, but
 // building the client (the /gateway URL lookup) can fail before that, and a
 // failure the gateway gives up on is checked here once more. Return a fully
 // initialized bot even when the caller runs this connection in the background.
 func openWithRetry(ctx context.Context, open func() error) error {
+	return connectLoop(ctx, func(context.Context) error { return open() }, retryableGatewayError, gatewayRetryInterval)
+}
+
+// retryUntilConnected is the connect loop run after the gateway stopped for
+// good once connected. It retries every error, including those the startup
+// loop treats as permanent: a revoked token or disallowed intents can be
+// fixed in the Developer Portal without a restart, as discordgo's endless
+// retries allowed. It returns nil once connected (or already connected), or
+// ctx's error.
+func retryUntilConnected(ctx context.Context, open func(context.Context) error) error {
+	err := connectLoop(ctx, open, func(err error) bool {
+		return !errors.Is(err, discord.ErrGatewayAlreadyConnected)
+	}, reconnectRetryInterval)
+	if errors.Is(err, discord.ErrGatewayAlreadyConnected) {
+		return nil
+	}
+	return err
+}
+
+// connectLoop calls open until it succeeds, it fails with an error retryable
+// rejects, or ctx ends, waiting interval between attempts.
+func connectLoop(ctx context.Context, open func(context.Context) error, retryable func(error) bool, interval time.Duration) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err := open()
+		err := open(ctx)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err == nil || !retryableGatewayError(err) {
+		if err == nil || !retryable(err) {
 			return err
 		}
 
-		log.Warnf("Discord gateway failed to connect: %v; retrying in %s", err, gatewayRetryInterval)
-		timer := time.NewTimer(gatewayRetryInterval)
+		log.Warnf("Discord gateway failed to connect: %v; retrying in %s", err, interval)
+		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
