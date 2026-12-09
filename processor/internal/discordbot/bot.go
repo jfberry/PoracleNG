@@ -270,6 +270,10 @@ func New(ctx context.Context, cfg Config) (*Bot, error) {
 		log.Info("slash: dispatcher disabled ([discord.slash_commands] enabled=false)")
 	}
 
+	// Everything the gateway listeners read is set before the gateway opens:
+	// they run on their own goroutines from the first event on.
+	b.initReconciliation(cfg)
+
 	// The client is built inside the retried step: building it looks up the
 	// gateway URL over REST, which fails like a connection does while the
 	// network is down.
@@ -279,7 +283,7 @@ func New(ctx context.Context, cfg Config) (*Bot, error) {
 			if err != nil {
 				return &clientBuildError{err: err}
 			}
-			b.client = client
+			b.adoptClient(client)
 		}
 		return b.client.OpenGateway(ctx)
 	}
@@ -296,13 +300,13 @@ func New(ctx context.Context, cfg Config) (*Bot, error) {
 	log.Infof("Discord bot connected as %s", botName)
 
 	// Slash sync. The application ID comes from the token, so it doesn't
-	// depend on READY. The push runs unconditionally — SyncCommands is
+	// depend on READY; adoptClient handed it to the dispatcher before the
+	// gateway opened. The push runs unconditionally — SyncCommands is
 	// idempotent via a fingerprint cache, so a no-op startup costs only a
 	// cache read and a log line. To turn slash off entirely set
 	// [discord.slash_commands] enabled=false (above gates the dispatcher
 	// itself out).
 	if b.slash != nil && appID != "" {
-		b.slash.SetAppID(appID)
 		// Clear-purge flags run BEFORE the normal sync so the cache stays
 		// consistent: ClearGlobalSlash + the current sync (presumably
 		// guild-mode) leaves Discord with no global commands and a fresh
@@ -328,15 +332,33 @@ func New(ctx context.Context, cfg Config) (*Bot, error) {
 	// Log guild presence and validate config
 	b.logGuildPresence()
 
-	// Initialize reconciliation if check_role is enabled.
-	if cfg.Cfg.Discord.CheckRole && cfg.DTS != nil {
-		b.reconciliation = NewReconciliation(b.rest, cfg.Humans, cfg.Cfg, cfg.Translations, cfg.DTS, b.StateMgr)
+	if b.reconciliation != nil {
 		go b.reconciliationLoop()
 	}
 
 	b.stopKeepAlive = startThreadKeepAlive(b, keepAliveTickerDuration(cfg.Cfg.Discord.ThreadKeepAliveIntervalHours))
 
 	return b, nil
+}
+
+// initReconciliation builds the reconciler when check_role is enabled. New
+// calls it before the gateway opens, because the member-event listeners read
+// b.reconciliation; the periodic loop starts only once the gateway is open.
+func (b *Bot) initReconciliation(cfg Config) {
+	if cfg.Cfg.Discord.CheckRole && cfg.DTS != nil {
+		b.reconciliation = NewReconciliation(b.rest, cfg.Humans, cfg.Cfg, cfg.Translations, cfg.DTS, b.StateMgr)
+	}
+}
+
+// adoptClient stores a freshly built gateway client and hands its
+// application ID (decoded from the token, so known before the gateway opens)
+// to the slash dispatcher. It runs before OpenGateway so the interaction
+// listeners never race these writes.
+func (b *Bot) adoptClient(client *disgobot.Client) {
+	b.client = client
+	if b.slash != nil && client != nil && client.ApplicationID != 0 {
+		b.slash.SetAppID(disgoutil.IDString(client.ApplicationID))
+	}
 }
 
 // logGuildPresence logs which guilds the bot is in and validates

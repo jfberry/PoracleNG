@@ -24,6 +24,8 @@ import (
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/config"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash"
+	"github.com/pokemon/poracleng/processor/internal/dts"
 )
 
 func TestOpenWithRetryRecoversAtOneMinuteIntervals(t *testing.T) {
@@ -288,4 +290,46 @@ func TestStartupIdentity_TimesOut(t *testing.T) {
 			t.Errorf("after %s: appID=%q name=%q", time.Since(start), appID, name)
 		}
 	})
+}
+
+// TestAdoptClient_SetsAppIDBeforeOpen: adoptClient (run before OpenGateway)
+// stores the client and gives the slash dispatcher the application ID, so
+// the interaction listeners never race a later write.
+func TestAdoptClient_SetsAppIDBeforeOpen(t *testing.T) {
+	b := &Bot{slash: slash.NewDispatcher(slash.Config{Enabled: true})}
+	client := &disgobot.Client{ApplicationID: 4242}
+	b.adoptClient(client)
+	if b.client != client {
+		t.Error("client not stored")
+	}
+	if got := b.slash.AppID(); got != "4242" {
+		t.Errorf("slash appID = %q, want 4242", got)
+	}
+
+	// No slash dispatcher, or no application ID: nothing to set.
+	(&Bot{}).adoptClient(client)
+	b = &Bot{slash: slash.NewDispatcher(slash.Config{Enabled: true})}
+	b.adoptClient(&disgobot.Client{})
+	if got := b.slash.AppID(); got != "" {
+		t.Errorf("slash appID = %q, want empty", got)
+	}
+}
+
+// TestInitReconciliation: the reconciler exists before the gateway opens
+// when check_role is on, and not otherwise.
+func TestInitReconciliation(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Discord.CheckRole = true
+	b := &Bot{}
+	b.initReconciliation(Config{BotDeps: bot.BotDeps{Cfg: cfg, DTS: &dts.TemplateStore{}}})
+	if b.reconciliation == nil {
+		t.Error("reconciliation not built with check_role on")
+	}
+
+	cfg.Discord.CheckRole = false
+	b = &Bot{}
+	b.initReconciliation(Config{BotDeps: bot.BotDeps{Cfg: cfg, DTS: &dts.TemplateStore{}}})
+	if b.reconciliation != nil {
+		t.Error("reconciliation built with check_role off")
+	}
 }

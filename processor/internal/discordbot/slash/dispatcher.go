@@ -87,13 +87,22 @@ func NewDispatcher(cfg Config) *Dispatcher {
 }
 
 // SetAppID stores the application ID used by SyncCommands. Called by the
-// discordbot wrapper after the gateway opens and resolves the bot's own user ID,
-// which doubles as the Discord application ID for slash registration.
+// discordbot wrapper once the gateway client is built (the ID is decoded from
+// the token) and before the gateway opens, so interaction handlers never see
+// the write.
 func (d *Dispatcher) SetAppID(id string) {
 	if d == nil {
 		return
 	}
 	d.appID = id
+}
+
+// AppID returns the application ID set by SetAppID ("" when unset).
+func (d *Dispatcher) AppID() string {
+	if d == nil {
+		return ""
+	}
+	return d.appID
 }
 
 func (d *Dispatcher) Attach(roles discordroles.Client, restClient rest.Rest, deps *bot.BotDeps, registry *bot.Registry, bundle *i18n.Bundle, cfg *config.Config) {
