@@ -265,8 +265,8 @@ func TestRevivePrivateArchived_OtherErrorKeepsThreads(t *testing.T) {
 }
 
 // TestRevivePrivateArchived_InvalidParentIsNotFound: a parent ID that is
-// not a snowflake names no channel, so it takes the not-found (404) path
-// without a request.
+// not a snowflake is skipped with a warning: no request, and no cleanup
+// (its threads survive).
 func TestRevivePrivateArchived_InvalidParentIsNotFound(t *testing.T) {
 	stub := &keepAliveRESTStub{}
 	b, humans := deadParentBot(t, stub)
@@ -275,8 +275,11 @@ func TestRevivePrivateArchived_InvalidParentIsNotFound(t *testing.T) {
 	if len(stub.calls) != 0 {
 		t.Errorf("archived calls = %d, want 0", len(stub.calls))
 	}
-	if h, _ := humans.Get("601"); h != nil {
-		t.Error("thread 601 under an unparseable parent should take the not-found cleanup")
+	if h, _ := humans.Get("601"); h == nil {
+		t.Error("thread 601 under an unparseable parent must not be deleted")
+	}
+	if len(stub.edits) != 0 {
+		t.Errorf("edits = %v, want none", stub.edits)
 	}
 }
 

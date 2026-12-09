@@ -169,12 +169,11 @@ func (k *threadKeepAlive) sweep(ctx context.Context) {
 // `parents` is threadID → parentID for managed threads (used to find
 // which threads to disable when the parent is detected as gone).
 func (k *threadKeepAlive) revivePrivateArchived(ctx context.Context, parentID string, managed map[string]bool, parents map[string]string) {
-	// A parent ID that is not a snowflake names no channel: treat it as the
-	// 404 below, without a request.
+	// A parent ID that is not a snowflake names no channel. Skip it
+	// without a request; it must never trigger the dead-parent cleanup.
 	pid, ok := disgoutil.ParseID(parentID)
 	if !ok {
-		k.cleanupDeadThreadsUnder(parentID, parents, managed)
-		log.Warnf("thread keep-alive: parent channel %q is not a valid ID; cleaned up affected threads", parentID)
+		log.Warnf("thread keep-alive: parent channel %q is not a valid ID; skipping", parentID)
 		return
 	}
 	var before time.Time // zero: first page, no "before" parameter

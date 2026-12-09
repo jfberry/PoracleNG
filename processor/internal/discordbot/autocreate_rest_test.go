@@ -262,6 +262,8 @@ func TestApplyAutocreate_ChannelCreateBodiesMatchDiscordgo(t *testing.T) {
 			Deny:  discordgo.PermissionMentionEveryone,
 		}},
 	})
+	// A voice channel's topic is deliberately not sent (disgo's voice create
+	// has no topic field; Discord ignores topic on voice channels).
 	assertSameJSON(t, "voice channel", stub.channelCreates[2], discordgo.GuildChannelCreateData{
 		Name:     "Gent-voice",
 		Type:     discordgo.ChannelTypeGuildVoice,
@@ -272,6 +274,33 @@ func TestApplyAutocreate_ChannelCreateBodiesMatchDiscordgo(t *testing.T) {
 	}
 	if result.MasterChannelID != "5002" {
 		t.Errorf("master = %q, want 5002", result.MasterChannelID)
+	}
+}
+
+// TestCreateRoleBody pins the role-create JSON. discordgo sent only
+// {"name":…}; disgo also sends a default colors object (RoleColors is a
+// struct, so omitempty keeps it). A disgo upgrade that changes the body
+// fails here.
+func TestCreateRoleBody(t *testing.T) {
+	stub := &autocreateRESTStub{}
+	b := &Bot{rest: stub}
+	id, err := b.createRole("333", "Gent members")
+	if err != nil || id != "901" {
+		t.Fatalf("createRole = %q, %v; want 901", id, err)
+	}
+	if len(stub.roleCreates) != 1 {
+		t.Fatalf("role creates = %d, want 1", len(stub.roleCreates))
+	}
+	raw, err := json.Marshal(stub.roleCreates[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"name":"Gent members","colors":{"primary_color":0,"secondary_color":null,"tertiary_color":null}}`
+	if string(raw) != want {
+		t.Errorf("role create body = %s, want %s", raw, want)
+	}
+	if _, err := b.createRole("bad", "x"); err == nil || len(stub.roleCreates) != 1 {
+		t.Errorf("invalid guild: err=%v creates=%d, want an error and no request", err, len(stub.roleCreates))
 	}
 }
 
