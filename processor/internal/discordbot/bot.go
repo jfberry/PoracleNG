@@ -474,6 +474,8 @@ func (b *Bot) PostAdminNoticeThrottled(key, msg string, ttl time.Duration) {
 }
 
 // Close disconnects the Discord gateway and stops background goroutines.
+// The REST client stays open so admin notices raised while the processor
+// drains still reach Discord; CloseREST shuts it afterwards.
 func (b *Bot) Close() {
 	if b.stopCh != nil {
 		close(b.stopCh)
@@ -484,11 +486,18 @@ func (b *Bot) Close() {
 	if b.session != nil {
 		b.session.Close()
 	}
-	if b.rest != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		b.rest.Close(ctx)
+}
+
+// CloseREST shuts the disgo REST client, waiting up to 5s for requests in
+// flight. Call it after the processor has drained its queues: admin notices
+// raised during the drain still go out through this client after Close.
+func (b *Bot) CloseREST() {
+	if b == nil || b.rest == nil {
+		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	b.rest.Close(ctx)
 }
 
 func (b *Bot) onMessageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {

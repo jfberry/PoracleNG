@@ -1174,6 +1174,7 @@ func main() {
 			}
 			if shutdownCtx.Err() != nil {
 				dbot.Close()
+				dbot.CloseREST()
 				return
 			}
 			discordBot.Store(dbot)
@@ -1281,6 +1282,11 @@ func main() {
 
 	// 3. Drain webhook workers → render queue → delivery queue
 	proc.Close()
+	// The Discord REST client outlives the gateway so admin notices raised
+	// during the drain above are still delivered.
+	if b := discordBot.Load(); b != nil {
+		b.CloseREST()
+	}
 	log.Infof("Shutdown complete")
 }
 

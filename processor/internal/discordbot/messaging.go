@@ -86,9 +86,23 @@ func replyReference(messageID, channelID, guildID string) *discord.MessageRefere
 	return ref
 }
 
+// embedTimestampLayouts are the timestamp forms accepted from reply JSON:
+// RFC 3339, a numeric zone without a colon, and no zone (read as UTC).
+var embedTimestampLayouts = []string{time.RFC3339, "2006-01-02T15:04:05Z0700", "2006-01-02T15:04:05"}
+
+func parseEmbedTimestamp(s string) (time.Time, bool) {
+	for _, layout := range embedTimestampLayouts {
+		if ts, err := time.Parse(layout, s); err == nil {
+			return ts, true
+		}
+	}
+	return time.Time{}, false
+}
+
 // embedFromDiscordgo converts a discordgo embed field by field. disgo keeps
-// the timestamp as a time; one that doesn't parse as RFC 3339 is dropped
-// (with a warning) rather than dropping the embed.
+// the timestamp as a time; one that doesn't parse is dropped (with a
+// warning) rather than dropping the embed. A footer with no text is left
+// out: discordgo omitted the empty text and Discord requires it.
 func embedFromDiscordgo(e *discordgo.MessageEmbed) discord.Embed {
 	out := discord.Embed{
 		URL:         e.URL,
@@ -98,13 +112,13 @@ func embedFromDiscordgo(e *discordgo.MessageEmbed) discord.Embed {
 		Color:       e.Color,
 	}
 	if e.Timestamp != "" {
-		if ts, err := time.Parse(time.RFC3339, e.Timestamp); err == nil {
+		if ts, ok := parseEmbedTimestamp(e.Timestamp); ok {
 			out.Timestamp = &ts
 		} else {
-			log.Warnf("discord bot: embed timestamp %q is not RFC 3339, dropped", e.Timestamp)
+			log.Warnf("discord bot: embed timestamp %q not recognised, dropped", e.Timestamp)
 		}
 	}
-	if f := e.Footer; f != nil {
+	if f := e.Footer; f != nil && f.Text != "" {
 		out.Footer = &discord.EmbedFooter{Text: f.Text, IconURL: f.IconURL, ProxyIconURL: f.ProxyIconURL}
 	}
 	if i := e.Image; i != nil {

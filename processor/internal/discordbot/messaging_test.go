@@ -3,6 +3,7 @@ package discordbot
 import (
 	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -222,5 +223,26 @@ func TestEmbedFromDiscordgo_BadTimestampDropsOnlyTimestamp(t *testing.T) {
 	out := embedFromDiscordgo(&discordgo.MessageEmbed{Title: "t", Timestamp: "yesterday"})
 	if out.Title != "t" || out.Timestamp != nil {
 		t.Errorf("embed = %+v", out)
+	}
+}
+
+func TestEmbedFromDiscordgo_TimestampLayouts(t *testing.T) {
+	want := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, in := range []string{"2026-01-02T03:04:05Z", "2026-01-02T05:04:05+0200", "2026-01-02T03:04:05"} {
+		out := embedFromDiscordgo(&discordgo.MessageEmbed{Timestamp: in})
+		if out.Timestamp == nil || !out.Timestamp.Equal(want) {
+			t.Errorf("timestamp %q → %v, want %v", in, out.Timestamp, want)
+		}
+	}
+}
+
+func TestEmbedFromDiscordgo_EmptyFooterOmitted(t *testing.T) {
+	out := embedFromDiscordgo(&discordgo.MessageEmbed{Footer: &discordgo.MessageEmbedFooter{IconURL: "i"}})
+	if out.Footer != nil {
+		t.Errorf("footer = %+v, want nil", out.Footer)
+	}
+	raw, _ := json.Marshal(out)
+	if strings.Contains(string(raw), "footer") {
+		t.Errorf("embed JSON has a footer: %s", raw)
 	}
 }
