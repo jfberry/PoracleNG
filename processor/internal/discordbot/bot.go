@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/rest"
 	log "github.com/sirupsen/logrus"
 
@@ -223,25 +224,26 @@ func (b *Bot) logGuildPresence() {
 	allChannels := make(map[string]string)   // id → name
 	allCategories := make(map[string]string) // id → name
 
+	rc := b.newRolesClient()
 	for _, gID := range b.cachedGuildIDs() {
 		// The cache may hold no guild names at startup — fetch via REST
 		guildName := gID
-		if full, err := b.session.Guild(gID); err == nil {
+		if full, err := rc.Guild(gID); err == nil {
 			guildName = full.Name
 		}
 		presentGuilds[gID] = guildName
 
 		// Fetch roles for this guild
-		if roles, err := b.session.GuildRoles(gID); err == nil {
+		if roles, err := rc.GuildRoles(gID); err == nil {
 			for _, r := range roles {
 				allRoles[r.ID] = r.Name + " (guild:" + guildName + ")"
 			}
 		}
 
 		// Fetch channels for this guild
-		if channels, err := b.session.GuildChannels(gID); err == nil {
+		if channels, err := rc.GuildChannels(gID); err == nil {
 			for _, ch := range channels {
-				if ch.Type == discordgo.ChannelTypeGuildCategory {
+				if ch.Type == discordroles.ChannelCategory {
 					allCategories[ch.ID] = ch.Name + " (guild:" + guildName + ")"
 				}
 				allChannels[ch.ID] = "#" + ch.Name + " (guild:" + guildName + ")"
@@ -348,7 +350,7 @@ func (b *Bot) logGuildPresence() {
 			return "role:" + name + " (" + id + ")"
 		}
 		// Try to fetch as a user
-		if user, err := b.session.User(id); err == nil {
+		if user, err := rc.User(id); err == nil {
 			name := user.Username
 			if user.GlobalName != "" {
 				name = user.GlobalName
@@ -432,10 +434,10 @@ func (b *Bot) SlashDispatcher() *slash.Dispatcher {
 // observability, not load-bearing.
 func (b *Bot) PostAdminNotice(msg string) {
 	chID := b.Cfg.Discord.AdminChannelID
-	if chID == "" || b.session == nil || msg == "" {
+	if chID == "" || b.rest == nil || msg == "" {
 		return
 	}
-	if _, err := b.session.ChannelMessageSend(chID, msg); err != nil {
+	if _, err := b.sendText(chID, msg); err != nil {
 		log.Warnf("discord bot: post admin notice to %s: %v", chID, err)
 	}
 }
@@ -454,7 +456,7 @@ func (b *Bot) PostAdminNoticeThrottled(key, msg string, ttl time.Duration) {
 		b.PostAdminNotice(msg)
 		return
 	}
-	if b.Cfg.Discord.AdminChannelID == "" || b.session == nil || msg == "" {
+	if b.Cfg.Discord.AdminChannelID == "" || b.rest == nil || msg == "" {
 		return
 	}
 	b.adminThrottleMu.Lock()
@@ -507,13 +509,9 @@ func (b *Bot) onMessageCreate(s *discordgo.Session, m *discordgo.MessageCreate) 
 
 	// Helper: send a reply referencing the user's message
 	reply := func(text string) {
-		s.ChannelMessageSendComplex(m.ChannelID, &discordgo.MessageSend{
-			Content: text,
-			Reference: &discordgo.MessageReference{
-				MessageID: m.ID,
-				ChannelID: m.ChannelID,
-				GuildID:   m.GuildID,
-			},
+		_, _ = b.sendMessage(m.ChannelID, discord.MessageCreate{
+			Content:          text,
+			MessageReference: replyReference(m.ID, m.ChannelID, m.GuildID),
 		})
 	}
 
@@ -543,13 +541,13 @@ func (b *Bot) onMessageCreate(s *discordgo.Session, m *discordgo.MessageCreate) 
 	// Log DMs to configured log channel
 	if isDM && b.Cfg.Discord.DmLogChannelID != "" {
 		logMsg := fmt.Sprintf("DM from %s (%s): %s", m.Author.Username, m.Author.ID, m.Content)
-		sent, err := s.ChannelMessageSend(b.Cfg.Discord.DmLogChannelID, logMsg)
+		sent, err := b.sendText(b.Cfg.Discord.DmLogChannelID, logMsg)
 		if err == nil && sent != nil && b.Cfg.Discord.DmLogChannelDeletionTime > 0 {
 			delay := time.Duration(b.Cfg.Discord.DmLogChannelDeletionTime) * time.Minute
 			go func(channelID, messageID string) {
 				time.Sleep(delay)
-				s.ChannelMessageDelete(channelID, messageID) //nolint:errcheck
-			}(b.Cfg.Discord.DmLogChannelID, sent.ID)
+				_ = b.deleteMessage(channelID, messageID)
+			}(b.Cfg.Discord.DmLogChannelID, disgoutil.IDString(sent.ID))
 		}
 	}
 
@@ -570,7 +568,7 @@ func (b *Bot) onMessageCreate(s *discordgo.Session, m *discordgo.MessageCreate) 
 			// Gateway state cache first, REST fallback.
 			if cached, ok := b.cachedMember(guildID, m.Author.ID); ok {
 				userRoles = discordroles.MemberRoleIDs(guildID, cached)
-			} else if member, err := s.GuildMember(guildID, m.Author.ID); err == nil && member != nil {
+			} else if member, err := b.newRolesClient().GuildMember(guildID, m.Author.ID); err == nil && member != nil {
 				userRoles = discordroles.MemberRoleIDs(guildID, member.Roles)
 			}
 		} else if len(b.Cfg.Discord.Guilds) > 0 {
@@ -662,7 +660,7 @@ func (b *Bot) onMessageCreate(s *discordgo.Session, m *discordgo.MessageCreate) 
 
 		// Check command security with user roles
 		if !bot.CommandAllowed(b.Cfg, "discord", cmd.CommandKey, m.Author.ID, fetchRoles()) {
-			s.MessageReactionAdd(channelID, m.ID, "🙅")
+			_ = b.react(channelID, m.ID, "🙅")
 			continue
 		}
 
@@ -712,7 +710,7 @@ func (b *Bot) onMessageCreate(s *discordgo.Session, m *discordgo.MessageCreate) 
 		} else {
 			target, args, err := bot.BuildTarget(ctx, cmd.Args)
 			if err != nil {
-				s.MessageReactionAdd(channelID, m.ID, "🙅")
+				_ = b.react(channelID, m.ID, "🙅")
 				reply(bot.LocalizeTargetError(tr, err))
 				continue
 			}
@@ -747,10 +745,10 @@ func (b *Bot) handleDiscordCommand(s *discordgo.Session, m *discordgo.MessageCre
 		b.handleChannel(s, m, args)
 		return true
 	case "cmd.poracle_clean":
-		b.handleClean(s, m)
+		b.handleClean(m)
 		return true
 	case "cmd.poracle_id":
-		b.handleIDExport(s, m, args)
+		b.handleIDExport(m, args)
 		return true
 	case "cmd.webhook":
 		b.handleWebhook(s, m, args)
@@ -769,35 +767,34 @@ func (b *Bot) handleDiscordCommand(s *discordgo.Session, m *discordgo.MessageCre
 	}
 }
 
-func (b *Bot) sendReplies(s *discordgo.Session, m *discordgo.MessageCreate, replies []bot.Reply) {
+// sendReplies sends command replies for m. The session parameter is unused
+// (replies go through the disgo REST client); it stays until the gateway
+// handlers move off discordgo.
+func (b *Bot) sendReplies(_ *discordgo.Session, m *discordgo.MessageCreate, replies []bot.Reply) {
 	// Reference the original message so responses show as replies.
 	// Synthetic messages (e.g. autocreate command runs) have no ID —
 	// nothing to react to or reference, and Discord rejects a
 	// message_reference with an empty message_id, so plain sends only.
-	var ref *discordgo.MessageReference
+	var ref *discord.MessageReference
 	if m.ID != "" {
-		ref = &discordgo.MessageReference{
-			MessageID: m.ID,
-			ChannelID: m.ChannelID,
-			GuildID:   m.GuildID,
-		}
+		ref = replyReference(m.ID, m.ChannelID, m.GuildID)
 	}
 
 	for _, reply := range replies {
 		// React
 		if reply.React != "" && m.ID != "" {
-			s.MessageReactionAdd(m.ChannelID, m.ID, reply.React)
+			_ = b.react(m.ChannelID, m.ID, reply.React)
 		}
 
 		targetChannel := m.ChannelID
 		isDM := reply.IsDM && m.GuildID != ""
 		if isDM {
-			ch, err := s.UserChannelCreate(m.Author.ID)
+			chID, err := b.dmChannelID(m.Author.ID)
 			if err != nil {
 				log.Warnf("discord bot: create DM channel: %v", err)
 				continue
 			}
-			targetChannel = ch.ID
+			targetChannel = chID
 		}
 
 		// Use message reference when replying in the same channel.
@@ -809,15 +806,15 @@ func (b *Bot) sendReplies(s *discordgo.Session, m *discordgo.MessageCreate, repl
 
 		// File attachment
 		if reply.Attachment != nil {
-			msgSend := &discordgo.MessageSend{
-				Content:   reply.Text,
-				Reference: msgRef,
-				Files: []*discordgo.File{{
+			msgSend := discord.MessageCreate{
+				Content:          reply.Text,
+				MessageReference: msgRef,
+				Files: []*discord.File{{
 					Name:   reply.Attachment.Filename,
 					Reader: bytes.NewReader(reply.Attachment.Content),
 				}},
 			}
-			if _, err := s.ChannelMessageSendComplex(targetChannel, msgSend); err != nil {
+			if _, err := b.sendMessage(targetChannel, msgSend); err != nil {
 				log.Warnf("discord bot: send attachment: %v", err)
 			}
 			continue
@@ -827,11 +824,11 @@ func (b *Bot) sendReplies(s *discordgo.Session, m *discordgo.MessageCreate, repl
 		if reply.Text != "" && reply.ImageURL == "" {
 			messages := bot.SplitMessage(reply.Text, 2000)
 			for i, msg := range messages {
-				msgSend := &discordgo.MessageSend{Content: msg}
+				msgSend := discord.MessageCreate{Content: msg}
 				if i == 0 && msgRef != nil {
-					msgSend.Reference = msgRef
+					msgSend.MessageReference = msgRef
 				}
-				if _, err := s.ChannelMessageSendComplex(targetChannel, msgSend); err != nil {
+				if _, err := b.sendMessage(targetChannel, msgSend); err != nil {
 					log.Warnf("discord bot: send reply: %v", err)
 				}
 			}
@@ -844,7 +841,7 @@ func (b *Bot) sendReplies(s *discordgo.Session, m *discordgo.MessageCreate, repl
 			if err := json.Unmarshal(reply.Embed, &raw); err != nil {
 				log.Warnf("discord bot: parse embed JSON: %v", err)
 			} else {
-				msg := &discordgo.MessageSend{}
+				msg := discord.MessageCreate{}
 
 				// Content
 				if c, ok := raw["content"]; ok {
@@ -853,11 +850,13 @@ func (b *Bot) sendReplies(s *discordgo.Session, m *discordgo.MessageCreate, repl
 					msg.Content = content
 				}
 
-				// Embed (singular) → embeds array
+				// Embed (singular) → embeds array. The JSON is decoded
+				// into discordgo's embed shape (a string timestamp) and
+				// converted, so decoding behaves as before.
 				if e, ok := raw["embed"]; ok {
 					var embed discordgo.MessageEmbed
 					if json.Unmarshal(e, &embed) == nil {
-						msg.Embeds = []*discordgo.MessageEmbed{&embed}
+						msg.Embeds = []discord.Embed{embedFromDiscordgo(&embed)}
 					}
 				}
 
@@ -865,13 +864,13 @@ func (b *Bot) sendReplies(s *discordgo.Session, m *discordgo.MessageCreate, repl
 				if e, ok := raw["embeds"]; ok {
 					var embeds []*discordgo.MessageEmbed
 					if json.Unmarshal(e, &embeds) == nil {
-						msg.Embeds = embeds
+						msg.Embeds = embedsFromDiscordgo(embeds)
 					}
 				}
 
 				if msg.Content != "" || len(msg.Embeds) > 0 {
-					msg.Reference = msgRef
-					if _, err := s.ChannelMessageSendComplex(targetChannel, msg); err != nil {
+					msg.MessageReference = msgRef
+					if _, err := b.sendMessage(targetChannel, msg); err != nil {
 						log.Warnf("discord bot: send embed: %v", err)
 					}
 				}
@@ -882,32 +881,32 @@ func (b *Bot) sendReplies(s *discordgo.Session, m *discordgo.MessageCreate, repl
 		if reply.ImageURL != "" {
 			imageData, err := delivery.DownloadImage(http.DefaultClient, reply.ImageURL)
 			if err == nil {
-				embed := &discordgo.MessageEmbed{
-					Image: &discordgo.MessageEmbedImage{URL: "attachment://map.png"},
+				embed := discord.Embed{
+					Image: &discord.EmbedResource{URL: "attachment://map.png"},
 				}
 				if reply.Text != "" {
 					embed.Description = reply.Text
 				}
-				msg := &discordgo.MessageSend{
-					Embeds: []*discordgo.MessageEmbed{embed},
-					Files: []*discordgo.File{{
+				msg := discord.MessageCreate{
+					Embeds: []discord.Embed{embed},
+					Files: []*discord.File{{
 						Name:   "map.png",
 						Reader: bytes.NewReader(imageData),
 					}},
 				}
-				if _, err := s.ChannelMessageSendComplex(targetChannel, msg); err != nil {
+				if _, err := b.sendMessage(targetChannel, msg); err != nil {
 					log.Warnf("discord bot: send image: %v", err)
 				}
 			} else {
 				log.Warnf("discord bot: download image %s: %v", reply.ImageURL, err)
 				// Fallback: send as embed URL (works if tileserver is public)
-				embed := &discordgo.MessageEmbed{
-					Image: &discordgo.MessageEmbedImage{URL: reply.ImageURL},
+				embed := discord.Embed{
+					Image: &discord.EmbedResource{URL: reply.ImageURL},
 				}
 				if reply.Text != "" {
 					embed.Description = reply.Text
 				}
-				if _, err := s.ChannelMessageSendEmbed(targetChannel, embed); err != nil {
+				if _, err := b.sendMessage(targetChannel, discord.MessageCreate{Embeds: []discord.Embed{embed}}); err != nil {
 					log.Warnf("discord bot: send image embed: %v", err)
 				}
 			}
