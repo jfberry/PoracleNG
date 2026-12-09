@@ -3,6 +3,7 @@ package slash
 import (
 	"encoding/json"
 	"os"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -167,4 +168,136 @@ func TestCaptureDefinitionsWire(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("wrote %s variants=%v", wireFixturePath, names)
+}
+
+// normaliseWire strips the encoding differences that don't change what
+// Discord receives: absent vs null vs empty string/array/object vs false
+// (discordgo sent "required":false, "choices":null, "options":null and
+// omitted an empty description; disgo omits or sends ""). Numbers are kept,
+// including 0, since choice values such as team 0 are meaningful.
+func normaliseWire(v any) (any, bool) {
+	switch x := v.(type) {
+	case nil:
+		return nil, false
+	case bool:
+		return x, x
+	case string:
+		return x, x != ""
+	case []any:
+		out := make([]any, 0, len(x))
+		for _, e := range x {
+			if n, ok := normaliseWire(e); ok {
+				out = append(out, n)
+			}
+		}
+		return out, len(out) > 0
+	case map[string]any:
+		out := map[string]any{}
+		for k, e := range x {
+			if n, ok := normaliseWire(e); ok {
+				out[k] = n
+			}
+		}
+		return out, len(out) > 0
+	}
+	return v, true
+}
+
+// normaliseCommands normalises a marshalled command list. At the top level
+// only, an explicit "type": 1 is dropped: discordgo omitted the command type
+// (zero value) while disgo's SlashCommandCreate always sends 1, and Discord
+// treats a missing type as 1 (CHAT_INPUT). Any other type value is kept and
+// would fail the comparison.
+func normaliseCommands(t *testing.T, raw []byte) []any {
+	t.Helper()
+	var cmds []any
+	if err := json.Unmarshal(raw, &cmds); err != nil {
+		t.Fatalf("unmarshal commands: %v", err)
+	}
+	out := make([]any, len(cmds))
+	for i, c := range cmds {
+		if m, ok := c.(map[string]any); ok {
+			if typ, ok := m["type"].(float64); ok && typ == 1 {
+				delete(m, "type")
+			}
+		}
+		n, _ := normaliseWire(c)
+		out[i] = n
+	}
+	return out
+}
+
+func commandName(c any) string {
+	if m, ok := c.(map[string]any); ok {
+		if n, ok := m["name"].(string); ok {
+			return n
+		}
+	}
+	return "?"
+}
+
+// TestDefinitionsWireEquivalent proves the disgo definitions send the same
+// payload the discordgo definitions did, for every captured variant.
+func TestDefinitionsWireEquivalent(t *testing.T) {
+	data, err := os.ReadFile(wireFixturePath)
+	if err != nil {
+		t.Fatalf("read %s: %v", wireFixturePath, err)
+	}
+	var captured map[string]json.RawMessage
+	if err := json.Unmarshal(data, &captured); err != nil {
+		t.Fatalf("parse %s: %v", wireFixturePath, err)
+	}
+	variants := wireVariants()
+	if len(captured) != len(variants) {
+		t.Errorf("fixture has %d variants, test defines %d", len(captured), len(variants))
+	}
+	for _, v := range variants {
+		t.Run(v.name, func(t *testing.T) {
+			want, ok := captured[v.name]
+			if !ok {
+				t.Fatalf("variant %q missing from fixture", v.name)
+			}
+			got, err := json.Marshal(AllDefinitions(v.bundle(t), v.enable))
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			wantCmds := normaliseCommands(t, want)
+			gotCmds := normaliseCommands(t, got)
+			if len(wantCmds) != len(gotCmds) {
+				t.Fatalf("command count: want %d, got %d", len(wantCmds), len(gotCmds))
+			}
+			for i := range wantCmds {
+				if !reflect.DeepEqual(wantCmds[i], gotCmds[i]) {
+					w, _ := json.MarshalIndent(wantCmds[i], "", "  ")
+					g, _ := json.MarshalIndent(gotCmds[i], "", "  ")
+					t.Errorf("command %d (%s) differs:\nwant:\n%s\ngot:\n%s", i, commandName(wantCmds[i]), w, g)
+				}
+			}
+		})
+	}
+}
+
+// TestNormaliseWireKeepsMeaningfulValues guards the normaliser itself: it
+// must not hide a real change (a zero choice value, a true flag, a name).
+func TestNormaliseWireKeepsMeaningfulValues(t *testing.T) {
+	a := normaliseCommands(t, []byte(`[{"name":"x","options":[{"type":4,"name":"team","required":true,"choices":[{"name":"Harmony","value":0}]}]}]`))
+	b := normaliseCommands(t, []byte(`[{"name":"x","options":[{"type":4,"name":"team","required":false,"choices":[{"name":"Harmony","value":0}]}]}]`))
+	if reflect.DeepEqual(a, b) {
+		t.Error("required true vs false must differ")
+	}
+	c := normaliseCommands(t, []byte(`[{"name":"x","options":[{"type":4,"name":"team","choices":[{"name":"Harmony"}]}]}]`))
+	d := normaliseCommands(t, []byte(`[{"name":"x","options":[{"type":4,"name":"team","choices":[{"name":"Harmony","value":0}]}]}]`))
+	if reflect.DeepEqual(c, d) {
+		t.Error("a zero choice value must not be dropped")
+	}
+	e := normaliseCommands(t, []byte(`[{"type":2,"name":"x"}]`))
+	f := normaliseCommands(t, []byte(`[{"name":"x"}]`))
+	if reflect.DeepEqual(e, f) {
+		t.Error("a non-slash top-level type must not be dropped")
+	}
+	g := normaliseCommands(t, []byte(`[{"type":1,"name":"x","description":"","options":null}]`))
+	h := normaliseCommands(t, []byte(`[{"name":"x"}]`))
+	if !reflect.DeepEqual(g, h) {
+		t.Error("type 1, empty description and null options must normalise away")
+	}
 }

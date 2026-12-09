@@ -1,4 +1,5 @@
 {
+  "type": 1,
   "name": "area",
   "description": "Manage your areas",
   "options": [
@@ -6,73 +7,44 @@
       "type": 1,
       "name": "add",
       "description": "Add an area to your tracking",
-      "channel_types": null,
-      "required": false,
       "options": [
         {
           "type": 3,
           "name": "area",
           "description": "Areas to add (comma-separated)",
-          "channel_types": null,
           "required": true,
-          "options": null,
-          "autocomplete": true,
-          "choices": null
+          "autocomplete": true
         }
-      ],
-      "autocomplete": false,
-      "choices": null
+      ]
     },
     {
       "type": 1,
       "name": "remove",
       "description": "Remove an area from your tracking",
-      "channel_types": null,
-      "required": false,
       "options": [
         {
           "type": 3,
           "name": "area",
           "description": "Areas to remove (comma-separated)",
-          "channel_types": null,
           "required": true,
-          "options": null,
-          "autocomplete": true,
-          "choices": null
+          "autocomplete": true
         }
-      ],
-      "autocomplete": false,
-      "choices": null
+      ]
     },
     {
       "type": 1,
       "name": "show",
-      "description": "Show your selected areas",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
-      "choices": null
+      "description": "Show your selected areas"
     },
     {
       "type": 1,
       "name": "list",
-      "description": "List every area available to you (✓ = already added)",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
-      "choices": null
+      "description": "List every area available to you (✓ = already added)"
     },
     {
       "type": 1,
       "name": "overview",
-      "description": "Map overview of every area available to you",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
-      "choices": null
+      "description": "Map overview of every area available to you"
     }
   ]
 }

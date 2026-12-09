@@ -3,19 +3,29 @@ package slash
 import (
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 
 	"github.com/pokemon/poracleng/processor/internal/i18n"
 )
 
 func TestPoracleToDiscord(t *testing.T) {
-	cases := map[string]discordgo.Locale{
-		"de":    discordgo.German,
-		"fr":    discordgo.French,
-		"es":    discordgo.SpanishES,
-		"it":    discordgo.Italian,
-		"ja":    discordgo.Japanese,
-		"zh-cn": discordgo.ChineseCN,
+	cases := map[string]discord.Locale{
+		"de":    discord.LocaleGerman,
+		"fr":    discord.LocaleFrench,
+		"es":    discord.LocaleSpanishES,
+		"it":    discord.LocaleItalian,
+		"nl":    discord.LocaleDutch,
+		"pl":    discord.LocalePolish,
+		"ru":    discord.LocaleRussian,
+		"ja":    discord.LocaleJapanese,
+		"zh-cn": discord.LocaleChineseCN,
+		"zh-tw": discord.LocaleChineseTW,
+		"ko":    discord.LocaleKorean,
+		"sv":    discord.LocaleSwedish,
+		"pt-br": discord.LocalePortugueseBR,
+	}
+	if len(poracleToDiscord) != len(cases) {
+		t.Errorf("poracleToDiscord has %d entries, want %d (locale set changed)", len(poracleToDiscord), len(cases))
 	}
 	for poracle, want := range cases {
 		got, ok := poracleToDiscord[poracle]
@@ -44,26 +54,26 @@ func TestLocalizationsForKeyOnlyLoadedLanguages(t *testing.T) {
 	if loc == nil {
 		t.Fatal("expected non-nil localizations when at least one non-English value present")
 	}
-	if (*loc)[discordgo.German] != "verfolge" {
-		t.Errorf("German entry = %q, want \"verfolge\"", (*loc)[discordgo.German])
+	if loc[discord.LocaleGerman] != "verfolge" {
+		t.Errorf("German entry = %q, want \"verfolge\"", loc[discord.LocaleGerman])
 	}
-	if _, ok := (*loc)[discordgo.French]; ok {
+	if _, ok := loc[discord.LocaleFrench]; ok {
 		t.Error("French should be absent when fr is not in the bundle")
 	}
-	if _, ok := (*loc)["en-US"]; ok {
+	if _, ok := loc["en-US"]; ok {
 		t.Error("English should never appear in localizations map")
 	}
 }
 
 // TestLocalizationsForKeyReturnsNilWhenOnlyEnglish covers the common operator
 // setup where en.json is the only loaded language: we must return nil so
-// discordgo omits name_localizations from the wire payload entirely.
+// disgo omits name_localizations from the wire payload entirely.
 func TestLocalizationsForKeyReturnsNilWhenOnlyEnglish(t *testing.T) {
 	bundle := i18n.NewBundle()
 	bundle.AddTranslator(i18n.NewTranslator("en", map[string]string{"slash.cmd.track": "track"}))
 
 	if loc := localizationsForKey(bundle, "slash.cmd.track", true); loc != nil {
-		t.Errorf("expected nil for English-only bundle, got %v", *loc)
+		t.Errorf("expected nil for English-only bundle, got %v", loc)
 	}
 }
 
@@ -80,7 +90,7 @@ func TestLocalizationsForKeySkipsMissingKey(t *testing.T) {
 		// With LinkFallbacks the German translator falls back to English, but
 		// we explicitly skip the fallback path: a localization that's
 		// identical to the English primary adds no value.
-		t.Errorf("expected nil when only translator falls back to English, got %v", *loc)
+		t.Errorf("expected nil when only translator falls back to English, got %v", loc)
 	}
 }
 
@@ -98,11 +108,11 @@ func TestLocalizationsForKeyValidateNameDropsInvalid(t *testing.T) {
 	if loc == nil {
 		t.Fatal("expected non-nil localizations when valid Japanese entry present")
 	}
-	if _, ok := (*loc)[discordgo.German]; ok {
+	if _, ok := loc[discord.LocaleGerman]; ok {
 		t.Error("German with spaces should be filtered out under validateName=true")
 	}
-	if (*loc)[discordgo.Japanese] != "追跡" {
-		t.Errorf("Japanese entry = %q, want \"追跡\"", (*loc)[discordgo.Japanese])
+	if loc[discord.LocaleJapanese] != "追跡" {
+		t.Errorf("Japanese entry = %q, want \"追跡\"", loc[discord.LocaleJapanese])
 	}
 }
 
@@ -119,8 +129,8 @@ func TestLocalizationsForKeyAllowsLongDescriptions(t *testing.T) {
 	if loc == nil {
 		t.Fatal("expected non-nil localizations for description with spaces")
 	}
-	if (*loc)[discordgo.German] != "Verfolge ein Pokemon" {
-		t.Errorf("German description = %q", (*loc)[discordgo.German])
+	if loc[discord.LocaleGerman] != "Verfolge ein Pokemon" {
+		t.Errorf("German description = %q", loc[discord.LocaleGerman])
 	}
 }
 
@@ -218,8 +228,8 @@ func TestOptNameUsesEnglishWhenValid(t *testing.T) {
 	if loc == nil {
 		t.Fatal("expected non-nil localizations when German entry valid")
 	}
-	if loc[discordgo.German] != "pokémon" {
-		t.Errorf("German localization = %q", loc[discordgo.German])
+	if loc[discord.LocaleGerman] != "pokémon" {
+		t.Errorf("German localization = %q", loc[discord.LocaleGerman])
 	}
 }
 
@@ -238,7 +248,7 @@ func TestOptDescGermanLocalization(t *testing.T) {
 	if desc != "Pokemon to track" {
 		t.Errorf("desc = %q", desc)
 	}
-	if loc == nil || loc[discordgo.German] != "Pokémon zum Verfolgen" {
+	if loc == nil || loc[discord.LocaleGerman] != "Pokémon zum Verfolgen" {
 		t.Errorf("German desc localization missing: %v", loc)
 	}
 }
@@ -259,7 +269,7 @@ func TestChoiceNameGermanLocalization(t *testing.T) {
 	if name != "Tier 5" {
 		t.Errorf("English name = %q", name)
 	}
-	if loc == nil || loc[discordgo.German] != "Stufe 5" {
+	if loc == nil || loc[discord.LocaleGerman] != "Stufe 5" {
 		t.Errorf("German choice localization missing: %v", loc)
 	}
 }
@@ -281,7 +291,7 @@ func TestChoiceNameFallback(t *testing.T) {
 	}
 	// Localization map is still populated — translators may legitimately ship
 	// before the English seed catches up, and Discord ignores duplicates.
-	if loc == nil || loc[discordgo.German] != "Stufe 5" {
+	if loc == nil || loc[discord.LocaleGerman] != "Stufe 5" {
 		t.Errorf("German choice localization missing: %v", loc)
 	}
 }

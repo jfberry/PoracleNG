@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/rest"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
@@ -36,12 +37,13 @@ type Dispatcher struct {
 	cfg         Config
 	session     *discordgo.Session  // set by Attach()
 	roles       discordroles.Client // set by Attach()
+	rest        rest.Rest           // set by Attach(); command registration
 	appID       string              // set after session.Open()
 	deps        *bot.BotDeps
 	registry    *bot.Registry
 	bundle      *i18n.Bundle
 	cfgRoot     *config.Config
-	commandsAPI commandsAPI // test seam; nil = use session
+	commandsAPI commandsAPI // test seam; nil = use rest
 
 	// nameToKey maps the *registered* slash command name (English by default,
 	// or operator-renamed via slash.cmd.<short>) back to the canonical
@@ -92,9 +94,10 @@ func (d *Dispatcher) SetAppID(id string) {
 	d.appID = id
 }
 
-func (d *Dispatcher) Attach(s *discordgo.Session, roles discordroles.Client, deps *bot.BotDeps, registry *bot.Registry, bundle *i18n.Bundle, cfg *config.Config) {
+func (d *Dispatcher) Attach(s *discordgo.Session, roles discordroles.Client, restClient rest.Rest, deps *bot.BotDeps, registry *bot.Registry, bundle *i18n.Bundle, cfg *config.Config) {
 	d.session = s
 	d.roles = roles
+	d.rest = restClient
 	d.deps = deps
 	d.registry = registry
 	d.bundle = bundle

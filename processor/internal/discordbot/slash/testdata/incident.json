@@ -1,4 +1,5 @@
 {
+  "type": 1,
   "name": "incident",
   "description": "Track a pokestop incident (Kecleon, Gold Pokestop, Showcase…)",
   "options": [
@@ -6,30 +7,18 @@
       "type": 3,
       "name": "type",
       "description": "Pokestop incident type (Kecleon, Gold Pokestop, Showcase…)",
-      "channel_types": null,
       "required": true,
-      "options": null,
-      "autocomplete": true,
-      "choices": null
+      "autocomplete": true
     },
     {
       "type": 4,
       "name": "distance",
-      "description": "Alert radius in metres",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
-      "choices": null
+      "description": "Alert radius in metres"
     },
     {
       "type": 3,
       "name": "clean",
       "description": "Auto-delete the alert when the incident expires",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
       "choices": [
         {
           "name": "Yes",
@@ -41,31 +30,19 @@
       "type": 3,
       "name": "template",
       "description": "DTS template name",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": true,
-      "choices": null
+      "autocomplete": true
     },
     {
       "type": 3,
       "name": "location",
       "description": "Use a saved location instead of your default (requires distance:)",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": true,
-      "choices": null
+      "autocomplete": true
     },
     {
       "type": 3,
       "name": "areas",
       "description": "Restrict to specific areas (comma-separated)",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": true,
-      "choices": null
+      "autocomplete": true
     }
   ]
 }

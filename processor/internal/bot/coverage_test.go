@@ -3,7 +3,7 @@ package bot_test
 import (
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/discordbot/slash"
@@ -38,54 +38,56 @@ func TestEveryCommandAndOptionHasFixture(t *testing.T) {
 	}
 
 	bundle := coverageBundle()
-	for _, cmd := range slash.AllDefinitions(bundle, nil) {
+	for _, create := range slash.AllDefinitions(bundle, nil) {
+		cmd, ok := create.(discord.SlashCommandCreate)
+		if !ok {
+			t.Errorf("command %q is %T, want discord.SlashCommandCreate", create.CommandName(), create)
+			continue
+		}
 		opts, ok := covered[cmd.Name]
 		if !ok {
 			t.Errorf("slash command %q has no parity fixture", cmd.Name)
 			continue
 		}
 		for _, opt := range cmd.Options {
-			switch opt.Type {
-			case discordgo.ApplicationCommandOptionSubCommand:
+			switch o := opt.(type) {
+			case discord.ApplicationCommandOptionSubCommand:
 				// Sub-command: each child option needs a "<sub>.<opt>" key.
 				// A child-less sub-command needs a bare-key entry (e.g. show=_bare).
-				if len(opt.Options) == 0 {
-					if !opts[opt.Name] {
-						t.Errorf("slash command %q subcommand %q never exercised (expected bare-subcommand fixture)", cmd.Name, opt.Name)
+				if len(o.Options) == 0 {
+					if !opts[o.Name] {
+						t.Errorf("slash command %q subcommand %q never exercised (expected bare-subcommand fixture)", cmd.Name, o.Name)
 					}
 					continue
 				}
-				for _, subOpt := range opt.Options {
-					key := opt.Name + "." + subOpt.Name
+				for _, subOpt := range o.Options {
+					key := o.Name + "." + subOpt.OptionName()
 					if !opts[key] {
-						t.Errorf("slash command %q subcommand %q option %q never exercised in any parity fixture (key=%q)", cmd.Name, opt.Name, subOpt.Name, key)
+						t.Errorf("slash command %q subcommand %q option %q never exercised in any parity fixture (key=%q)", cmd.Name, o.Name, subOpt.OptionName(), key)
 					}
 				}
-			case discordgo.ApplicationCommandOptionSubCommandGroup:
+			case discord.ApplicationCommandOptionSubCommandGroup:
 				// SubCommandGroup: walk one level deeper. Each child sub-command
 				// uses a "<group>.<sub>" key for bare entries, or a
 				// "<group>.<sub>.<opt>" key for each child option.
-				for _, sub := range opt.Options {
-					if sub.Type != discordgo.ApplicationCommandOptionSubCommand {
-						continue
-					}
+				for _, sub := range o.Options {
 					if len(sub.Options) == 0 {
-						key := opt.Name + "." + sub.Name
+						key := o.Name + "." + sub.Name
 						if !opts[key] {
-							t.Errorf("slash command %q group %q subcommand %q never exercised (expected bare-subcommand fixture, key=%q)", cmd.Name, opt.Name, sub.Name, key)
+							t.Errorf("slash command %q group %q subcommand %q never exercised (expected bare-subcommand fixture, key=%q)", cmd.Name, o.Name, sub.Name, key)
 						}
 						continue
 					}
 					for _, subOpt := range sub.Options {
-						key := opt.Name + "." + sub.Name + "." + subOpt.Name
+						key := o.Name + "." + sub.Name + "." + subOpt.OptionName()
 						if !opts[key] {
-							t.Errorf("slash command %q group %q subcommand %q option %q never exercised (key=%q)", cmd.Name, opt.Name, sub.Name, subOpt.Name, key)
+							t.Errorf("slash command %q group %q subcommand %q option %q never exercised (key=%q)", cmd.Name, o.Name, sub.Name, subOpt.OptionName(), key)
 						}
 					}
 				}
 			default:
-				if !opts[opt.Name] {
-					t.Errorf("slash command %q option %q never exercised in any parity fixture", cmd.Name, opt.Name)
+				if !opts[opt.OptionName()] {
+					t.Errorf("slash command %q option %q never exercised in any parity fixture", cmd.Name, opt.OptionName())
 				}
 			}
 		}

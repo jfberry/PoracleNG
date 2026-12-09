@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+
+	"github.com/pokemon/poracleng/processor/internal/discordbot/disgoutil"
 )
 
 // CommandMention is one *invocable* slash command path plus the id needed to
@@ -36,19 +38,23 @@ func (c CommandMention) Mention() string {
 //
 // Non-subcommand options (strings, ints, autocomplete pickers) are arguments,
 // not separate commands, so they never split a command.
-func FlattenCommands(cmds []*discordgo.ApplicationCommand) []CommandMention {
+func FlattenCommands(cmds []discord.ApplicationCommand) []CommandMention {
 	var out []CommandMention
 	for _, cmd := range cmds {
 		if cmd == nil {
 			continue
 		}
-		leaves := subPaths(cmd.Options)
+		id := disgoutil.IDString(cmd.ID())
+		var leaves []string
+		if sc, ok := cmd.(discord.SlashCommand); ok {
+			leaves = subPaths(sc.Options)
+		}
 		if len(leaves) == 0 {
-			out = append(out, CommandMention{Path: cmd.Name, ID: cmd.ID})
+			out = append(out, CommandMention{Path: cmd.Name(), ID: id})
 			continue
 		}
 		for _, leaf := range leaves {
-			out = append(out, CommandMention{Path: cmd.Name + " " + leaf, ID: cmd.ID})
+			out = append(out, CommandMention{Path: cmd.Name() + " " + leaf, ID: id})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
@@ -57,20 +63,15 @@ func FlattenCommands(cmds []*discordgo.ApplicationCommand) []CommandMention {
 
 // subPaths returns the invocable sub-paths below a command's options, or nil
 // when the options are plain arguments rather than subcommands.
-func subPaths(opts []*discordgo.ApplicationCommandOption) []string {
+func subPaths(opts []discord.ApplicationCommandOption) []string {
 	var paths []string
 	for _, opt := range opts {
-		if opt == nil {
-			continue
-		}
-		switch opt.Type {
-		case discordgo.ApplicationCommandOptionSubCommand:
-			paths = append(paths, opt.Name)
-		case discordgo.ApplicationCommandOptionSubCommandGroup:
-			for _, sub := range opt.Options {
-				if sub != nil && sub.Type == discordgo.ApplicationCommandOptionSubCommand {
-					paths = append(paths, opt.Name+" "+sub.Name)
-				}
+		switch o := opt.(type) {
+		case discord.ApplicationCommandOptionSubCommand:
+			paths = append(paths, o.Name)
+		case discord.ApplicationCommandOptionSubCommandGroup:
+			for _, sub := range o.Options {
+				paths = append(paths, o.Name+" "+sub.Name)
 			}
 		}
 	}
@@ -89,14 +90,27 @@ func (d *Dispatcher) ListRegistered(guildID string) ([]CommandMention, error) {
 	if d == nil || d.appID == "" {
 		return nil, ErrSlashNotConfigured
 	}
-	api := d.commandsAPI
+	api := d.api()
 	if api == nil {
-		if d.session == nil {
-			return nil, ErrSlashNotConfigured
-		}
-		api = d.session
+		return nil, ErrSlashNotConfigured
 	}
-	cmds, err := api.ApplicationCommands(d.appID, guildID)
+	appID, ok := d.parsedAppID()
+	if !ok {
+		return nil, fmt.Errorf("list slash commands: application id %q is not a valid snowflake", d.appID)
+	}
+	var (
+		cmds []discord.ApplicationCommand
+		err  error
+	)
+	if guildID == "" {
+		cmds, err = api.GetGlobalCommands(appID, true)
+	} else {
+		gid, ok := disgoutil.ParseID(guildID)
+		if !ok {
+			return nil, fmt.Errorf("list slash commands: %q is not a valid guild id", guildID)
+		}
+		cmds, err = api.GetGuildCommands(appID, gid, true)
+	}
 	if err != nil {
 		scope := guildID
 		if scope == "" {

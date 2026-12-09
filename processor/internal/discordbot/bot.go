@@ -155,7 +155,7 @@ func New(ctx context.Context, cfg Config) (*Bot, error) {
 			CachePath: slashCachePath(cfg.Cfg.BaseDir),
 			ForceSync: cfg.ForceSyncSlash,
 		})
-		b.slash.Attach(session, b.newRolesClient(), &b.BotDeps, b.Registry, b.Translations, b.Cfg)
+		b.slash.Attach(session, b.newRolesClient(), b.rest, &b.BotDeps, b.Registry, b.Translations, b.Cfg)
 	} else {
 		log.Info("slash: dispatcher disabled ([discord.slash_commands] enabled=false)")
 	}

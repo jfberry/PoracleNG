@@ -1,21 +1,68 @@
 package slash
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
 	log "github.com/sirupsen/logrus"
+
+	"github.com/pokemon/poracleng/processor/internal/discordbot/disgoutil"
 )
 
-// commandsAPI is the subset of *discordgo.Session SyncCommands uses,
-// extracted into an interface for testability.
+// commandsAPI is the subset of disgo's rest.Rest the registration code uses,
+// extracted into an interface for testability. rest.Rest satisfies it.
 type commandsAPI interface {
-	ApplicationCommandBulkOverwrite(appID, guildID string, cmds []*discordgo.ApplicationCommand, opts ...discordgo.RequestOption) ([]*discordgo.ApplicationCommand, error)
-	// ApplicationCommands reads back what Discord currently has registered,
-	// including the ids assigned to each command (which the bulk-overwrite
-	// path discards). Used by ListRegistered.
-	ApplicationCommands(appID, guildID string, opts ...discordgo.RequestOption) ([]*discordgo.ApplicationCommand, error)
+	// SetGlobalCommands / SetGuildCommands bulk-overwrite a scope's
+	// command set.
+	SetGlobalCommands(applicationID snowflake.ID, commandCreates []discord.ApplicationCommandCreate, opts ...rest.RequestOpt) ([]discord.ApplicationCommand, error)
+	SetGuildCommands(applicationID snowflake.ID, guildID snowflake.ID, commandCreates []discord.ApplicationCommandCreate, opts ...rest.RequestOpt) ([]discord.ApplicationCommand, error)
+	// GetGlobalCommands / GetGuildCommands read back what Discord
+	// currently has registered, including the ids assigned to each command
+	// (which the bulk-overwrite path discards). Used by ListRegistered.
+	GetGlobalCommands(applicationID snowflake.ID, withLocalizations bool, opts ...rest.RequestOpt) ([]discord.ApplicationCommand, error)
+	GetGuildCommands(applicationID snowflake.ID, guildID snowflake.ID, withLocalizations bool, opts ...rest.RequestOpt) ([]discord.ApplicationCommand, error)
+}
+
+// errNoCommandsAPI is returned when neither the test seam nor a REST client
+// is available.
+var errNoCommandsAPI = errors.New("slash: no Discord REST client attached")
+
+// api returns the command-registration client: the test seam when set,
+// otherwise the REST client from Attach. Returns nil when neither is set.
+func (d *Dispatcher) api() commandsAPI {
+	if d.commandsAPI != nil {
+		return d.commandsAPI
+	}
+	if d.rest != nil {
+		return d.rest
+	}
+	return nil
+}
+
+// parsedAppID parses the application id set by SetAppID. ok=false for "",
+// "0", negatives and anything else that isn't a snowflake: registering under
+// id 0 would be a request against the wrong application.
+func (d *Dispatcher) parsedAppID() (snowflake.ID, bool) {
+	return disgoutil.ParseID(d.appID)
+}
+
+// overwrite bulk-overwrites one scope: guildID 0 is global (disgoutil.ParseID
+// never yields 0 for a real guild), anything else that guild.
+func overwrite(api commandsAPI, appID, guildID snowflake.ID, cmds []discord.ApplicationCommandCreate) error {
+	if cmds == nil {
+		// Send [] rather than null so Discord clears the scope.
+		cmds = []discord.ApplicationCommandCreate{}
+	}
+	if guildID == 0 {
+		_, err := api.SetGlobalCommands(appID, cmds)
+		return err
+	}
+	_, err := api.SetGuildCommands(appID, guildID, cmds)
+	return err
 }
 
 // SyncCommands pushes the current command set to Discord. Idempotent via a
@@ -33,9 +80,14 @@ type commandsAPI interface {
 func (d *Dispatcher) SyncCommands() error {
 	intent := AllDefinitions(d.bundle, d.cfg.Enable)
 	want := Fingerprint(intent)
-	api := d.commandsAPI
+	api := d.api()
 	if api == nil {
-		api = d.session
+		return errNoCommandsAPI
+	}
+	appID, ok := d.parsedAppID()
+	if !ok {
+		log.Warnf("slash: application id %q is not a valid snowflake; skipping slash command registration", d.appID)
+		return nil
 	}
 
 	useCache := d.cfg.CachePath != ""
@@ -52,7 +104,7 @@ func (d *Dispatcher) SyncCommands() error {
 			return nil
 		}
 		log.Infof("slash: pushing global command set — %d commands, fingerprint %s", len(intent), want)
-		if _, err := api.ApplicationCommandBulkOverwrite(d.appID, "", intent); err != nil {
+		if err := overwrite(api, appID, 0, intent); err != nil {
 			return fmt.Errorf("global slash sync: %w", err)
 		}
 		log.Infof("slash: global sync OK")
@@ -72,11 +124,16 @@ func (d *Dispatcher) SyncCommands() error {
 	pushed := 0
 	skipped := 0
 	for _, gid := range d.cfg.Guilds {
+		guildID, ok := disgoutil.ParseID(gid)
+		if !ok {
+			log.Warnf("slash: guild id %q is not a valid snowflake; skipping its slash command registration", gid)
+			continue
+		}
 		if useCache && cache.Guilds[gid].Fingerprint == want && !d.cfg.ForceSync {
 			skipped++
 			continue
 		}
-		if _, err := api.ApplicationCommandBulkOverwrite(d.appID, gid, intent); err != nil {
+		if err := overwrite(api, appID, guildID, intent); err != nil {
 			lastErr = fmt.Errorf("guild %s slash sync: %w", gid, err)
 			log.WithError(err).Warnf("slash: guild %s sync failed; continuing", gid)
 			continue
@@ -110,12 +167,17 @@ func (d *Dispatcher) SyncCommands() error {
 // Also clears the cached global fingerprint so the next SyncCommands push is
 // not short-circuited by a stale cache hit.
 func (d *Dispatcher) ClearGlobalCommands() error {
-	api := d.commandsAPI
+	api := d.api()
 	if api == nil {
-		api = d.session
+		return errNoCommandsAPI
+	}
+	appID, ok := d.parsedAppID()
+	if !ok {
+		log.Warnf("slash: application id %q is not a valid snowflake; skipping global slash command clear", d.appID)
+		return nil
 	}
 	log.Info("slash: clearing all globally-registered slash commands")
-	if _, err := api.ApplicationCommandBulkOverwrite(d.appID, "", []*discordgo.ApplicationCommand{}); err != nil {
+	if err := overwrite(api, appID, 0, nil); err != nil {
 		return fmt.Errorf("clear global slash commands: %w", err)
 	}
 	log.Info("slash: global commands cleared")
@@ -135,9 +197,14 @@ func (d *Dispatcher) ClearGlobalCommands() error {
 // true so the per-guild registrations are removed instead of duplicating
 // the global set Discord receives next.
 func (d *Dispatcher) ClearGuildCommands() error {
-	api := d.commandsAPI
+	api := d.api()
 	if api == nil {
-		api = d.session
+		return errNoCommandsAPI
+	}
+	appID, ok := d.parsedAppID()
+	if !ok {
+		log.Warnf("slash: application id %q is not a valid snowflake; skipping guild slash command clear", d.appID)
+		return nil
 	}
 	if len(d.cfg.Guilds) == 0 {
 		log.Warn("slash: clear guild requested but no guilds configured")
@@ -150,8 +217,13 @@ func (d *Dispatcher) ClearGuildCommands() error {
 		_ = cache.Load()
 	}
 	for _, gid := range d.cfg.Guilds {
+		guildID, ok := disgoutil.ParseID(gid)
+		if !ok {
+			log.Warnf("slash: guild id %q is not a valid snowflake; skipping its slash command clear", gid)
+			continue
+		}
 		log.Infof("slash: clearing guild %s slash commands", gid)
-		if _, err := api.ApplicationCommandBulkOverwrite(d.appID, gid, []*discordgo.ApplicationCommand{}); err != nil {
+		if err := overwrite(api, appID, guildID, nil); err != nil {
 			lastErr = fmt.Errorf("clear guild %s slash commands: %w", gid, err)
 			log.WithError(err).Warnf("slash: clear guild %s failed; continuing", gid)
 			continue

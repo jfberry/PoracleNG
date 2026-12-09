@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/rest"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/config"
@@ -47,10 +48,15 @@ func TestAttachStoresSessionAndDeps(t *testing.T) {
 	bundle := &i18n.Bundle{}
 	cfg := &config.Config{}
 
-	d.Attach(s, nil, deps, reg, bundle, cfg)
+	rc := struct{ rest.Rest }{}
+
+	d.Attach(s, nil, rc, deps, reg, bundle, cfg)
 
 	if d.session != s {
 		t.Error("session not stored")
+	}
+	if d.rest != rc {
+		t.Error("rest client not stored")
 	}
 	if d.deps != deps {
 		t.Error("deps not stored")
