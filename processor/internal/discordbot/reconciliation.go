@@ -2,6 +2,7 @@ package discordbot
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,11 +10,15 @@ import (
 	"time"
 
 	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/community"
 	"github.com/pokemon/poracleng/processor/internal/config"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/disgoutil"
 	"github.com/pokemon/poracleng/processor/internal/discordroles"
 	"github.com/pokemon/poracleng/processor/internal/dts"
 	"github.com/pokemon/poracleng/processor/internal/geofence"
@@ -31,8 +36,13 @@ type DiscordUserInfo struct {
 
 // Reconciliation implements Discord user/channel reconciliation.
 // It syncs Discord role membership with Poracle user registration.
+//
+// Every Discord ID is parsed before any request. An ID that is not a
+// snowflake is never read as "not found": it makes no request and takes no
+// destructive path (disable, delete, role removal, DM). The lookup is
+// skipped with a warning instead.
 type Reconciliation struct {
-	session      *discordgo.Session
+	rest         rest.Rest
 	humanStore   store.HumanStore
 	cfg          *config.Config
 	translations *i18n.Bundle
@@ -50,7 +60,7 @@ type Reconciliation struct {
 
 // NewReconciliation creates a new Reconciliation instance.
 func NewReconciliation(
-	session *discordgo.Session,
+	restClient rest.Rest,
 	humanStore store.HumanStore,
 	cfg *config.Config,
 	translations *i18n.Bundle,
@@ -58,7 +68,7 @@ func NewReconciliation(
 	stateMgr *state.Manager,
 ) *Reconciliation {
 	return &Reconciliation{
-		session:      session,
+		rest:         restClient,
 		humanStore:   humanStore,
 		cfg:          cfg,
 		translations: translations,
@@ -100,42 +110,34 @@ func (r *Reconciliation) LoadAllGuildUsers() (map[string]*DiscordUserInfo, error
 			time.Sleep(15 * time.Second)
 		}
 
-		// Paginated member fetch.
-		var allMembers []*discordgo.Member
-		after := ""
-		for {
-			members, err := r.session.GuildMembers(guildID, after, 1000)
-			if err != nil {
-				r.log.Errorf("Problem accessing guild %s: %v", guildID, err)
-				return nil, fmt.Errorf("fetch guild %s members: %w", guildID, err)
-			}
-			allMembers = append(allMembers, members...)
-			if len(members) < 1000 {
-				break
-			}
-			after = members[len(members)-1].User.ID
+		// An unparseable guild aborts the sync like a failed listing: read as
+		// an empty guild, every member of it would look as if they had left.
+		gID, ok := disgoutil.ParseID(guildID)
+		if !ok {
+			r.log.Errorf("Problem accessing guild %s: not a valid guild ID", guildID)
+			return nil, fmt.Errorf("fetch guild %s members: %w", guildID, errUnknownID)
+		}
+
+		allMembers, err := r.guildMembers(gID)
+		if err != nil {
+			r.log.Errorf("Problem accessing guild %s: %v", guildID, err)
+			return nil, fmt.Errorf("fetch guild %s members: %w", guildID, err)
 		}
 
 		memberCount := 0
 		for _, member := range allMembers {
-			if member.User == nil || member.User.Bot {
+			if member.User.ID == 0 || member.User.Bot {
 				continue
 			}
 			memberCount++
 
-			roleList := discordroles.MemberRoleIDs(guildID, member.Roles)
+			roleList := discordroles.MemberRoleIDs(guildID, roleIDStrings(member.RoleIDs))
+			userID := disgoutil.IDString(member.User.ID)
 
-			existing, ok := userList[member.User.ID]
+			existing, ok := userList[userID]
 			if !ok {
-				name := member.Nick
-				if name == "" {
-					name = member.User.GlobalName
-				}
-				if name == "" {
-					name = member.User.Username
-				}
-				userList[member.User.ID] = &DiscordUserInfo{
-					Name:  stripEmojis(name),
+				userList[userID] = &DiscordUserInfo{
+					Name:  stripEmojis(memberName(member)),
 					Roles: roleList,
 				}
 			} else {
@@ -147,6 +149,46 @@ func (r *Reconciliation) LoadAllGuildUsers() (map[string]*DiscordUserInfo, error
 
 	r.log.Info("Loading all guild users complete...")
 	return userList, nil
+}
+
+// memberPageSize is the largest page Discord serves for List Guild Members.
+const memberPageSize = 1000
+
+// guildMembers pages through every member of a guild, 1000 at a time, each
+// page after the last user ID of the one before, until a short page.
+func (r *Reconciliation) guildMembers(guildID snowflake.ID) ([]discord.Member, error) {
+	var all []discord.Member
+	var after snowflake.ID
+	for {
+		members, err := r.rest.GetMembers(guildID, memberPageSize, after)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, members...)
+		if len(members) < memberPageSize {
+			return all, nil
+		}
+		after = members[len(members)-1].User.ID
+	}
+}
+
+// memberName is the member's nick, else global name, else username.
+func memberName(m discord.Member) string {
+	if m.Nick != nil && *m.Nick != "" {
+		return *m.Nick
+	}
+	if m.User.GlobalName != nil && *m.User.GlobalName != "" {
+		return *m.User.GlobalName
+	}
+	return m.User.Username
+}
+
+func roleIDStrings(ids []snowflake.ID) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, disgoutil.IDString(id))
+	}
+	return out
 }
 
 // SyncDiscordRole performs a full periodic reconciliation of Discord users.
@@ -205,6 +247,27 @@ func (r *Reconciliation) ReconcileSingleUser(id string, removeInvalidUsers bool)
 
 	r.log.Debugf("Check (single) user %s", id)
 
+	// Parse every ID before any request. An unparseable user or guild ID is
+	// not "not in the guild" (a 404): with no roles the user would be
+	// disabled or deleted, so the whole check is skipped instead.
+	userID, ok := disgoutil.ParseID(id)
+	if !ok {
+		r.log.Warnf("Check (single) user %s skipped: not a valid user ID", id)
+		return
+	}
+	guildIDs := make(map[string]snowflake.ID, len(r.cfg.Discord.Guilds))
+	for _, guildID := range r.cfg.Discord.Guilds {
+		if guildID == "" {
+			continue
+		}
+		gID, ok := disgoutil.ParseID(guildID)
+		if !ok {
+			r.log.Warnf("Check (single) user %s skipped: guild %s is not a valid guild ID", id, guildID)
+			return
+		}
+		guildIDs[guildID] = gID
+	}
+
 	roleList := make([]string, 0)
 	name := ""
 
@@ -213,10 +276,10 @@ func (r *Reconciliation) ReconcileSingleUser(id string, removeInvalidUsers bool)
 			continue
 		}
 
-		member, err := r.session.GuildMember(guildID, id)
+		member, err := r.rest.GetMember(guildIDs[guildID], userID)
 		if err != nil {
-			// Check if it's a 404 (user not in guild) — skip.
-			if restErr, ok := err.(*discordgo.RESTError); ok && restErr.Response != nil && restErr.Response.StatusCode == 404 {
+			// A 404 means the user is not in this guild — skip.
+			if disgoutil.RESTStatus(err) == 404 {
 				continue
 			}
 			r.log.Warnf("Cannot load guild %s member %s: %v", guildID, id, err)
@@ -225,16 +288,9 @@ func (r *Reconciliation) ReconcileSingleUser(id string, removeInvalidUsers bool)
 
 		if member != nil {
 			if name == "" {
-				n := member.Nick
-				if n == "" && member.User != nil {
-					n = member.User.GlobalName
-				}
-				if n == "" && member.User != nil {
-					n = member.User.Username
-				}
-				name = stripEmojis(n)
+				name = stripEmojis(memberName(*member))
 			}
-			roleList = append(roleList, discordroles.MemberRoleIDs(guildID, member.Roles)...)
+			roleList = append(roleList, discordroles.MemberRoleIDs(guildID, roleIDStrings(member.RoleIDs))...)
 		}
 	}
 
@@ -259,6 +315,14 @@ func (r *Reconciliation) ReconcileUser(id string, user *store.Human, discordUser
 			r.log.Errorf("Synchronisation of Poracle user %s panicked: %v", id, rv)
 		}
 	}()
+
+	// An ID that is not a snowflake names no Discord user: never create,
+	// disable or delete on its account (the periodic sync would otherwise
+	// find it in no guild and treat it as having lost its role).
+	if _, ok := disgoutil.ParseID(id); !ok {
+		r.log.Warnf("Check user %s skipped: not a valid user ID", id)
+		return
+	}
 
 	// Hold the per-human write lock for the whole reconcile (create,
 	// reactivate, disable, delete). Nothing called from here locks again.
@@ -560,7 +624,7 @@ func (r *Reconciliation) SendGreetings(id string) {
 	}
 
 	// Create DM channel and send.
-	ch, err := r.session.UserChannelCreate(id)
+	chID, err := r.dmChannel(id)
 	if err != nil {
 		r.log.Errorf("Cannot create DM channel for %s: %v", id, err)
 		return
@@ -570,37 +634,62 @@ func (r *Reconciliation) SendGreetings(id string) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(result), &raw); err != nil {
 		// Not JSON, send as plain text.
-		r.session.ChannelMessageSend(ch.ID, result)
+		if _, err := r.rest.CreateMessage(chID, discord.MessageCreate{Content: result}); err != nil {
+			r.log.Errorf("Cannot send welcome message to %s: %v", id, err)
+		}
 		return
 	}
 
-	msg := &discordgo.MessageSend{}
-
+	var content string
 	if c, ok := raw["content"]; ok {
-		var content string
-		json.Unmarshal(c, &content)
-		msg.Content = content
+		_ = json.Unmarshal(c, &content)
 	}
 
-	// embed → embeds normalization.
+	// embed → embeds normalization. The embeds are decoded with discordgo's
+	// lenient embed type, as before, then converted field by field.
+	var embeds []*discordgo.MessageEmbed
 	if e, ok := raw["embed"]; ok {
 		var embed discordgo.MessageEmbed
 		if json.Unmarshal(e, &embed) == nil {
-			msg.Embeds = []*discordgo.MessageEmbed{&embed}
+			embeds = []*discordgo.MessageEmbed{&embed}
 		}
 	}
 	if e, ok := raw["embeds"]; ok {
-		var embeds []*discordgo.MessageEmbed
-		if json.Unmarshal(e, &embeds) == nil {
-			msg.Embeds = embeds
+		var list []*discordgo.MessageEmbed
+		if json.Unmarshal(e, &list) == nil {
+			embeds = list
 		}
 	}
 
+	msg := discord.MessageCreate{Content: content, Embeds: embedsFromDiscordgo(embeds)}
 	if msg.Content != "" || len(msg.Embeds) > 0 {
-		if _, err := r.session.ChannelMessageSendComplex(ch.ID, msg); err != nil {
+		if _, err := r.rest.CreateMessage(chID, msg); err != nil {
 			r.log.Errorf("Cannot send welcome message to %s: %v", id, err)
 		}
 	}
+}
+
+// dmChannel opens (or reuses) the DM channel with userID. An ID that is not
+// a snowflake fails with errUnknownID and no request.
+func (r *Reconciliation) dmChannel(userID string) (snowflake.ID, error) {
+	ids, err := parseIDs(userID)
+	if err != nil {
+		return 0, err
+	}
+	ch, err := r.rest.CreateDMChannel(ids[0])
+	if err != nil {
+		return 0, err
+	}
+	if ch == nil {
+		return 0, fmt.Errorf("discord: DM channel for %s: empty response", userID)
+	}
+	return ch.ID(), nil
+}
+
+// roles is the discordroles adapter on the reconciler's REST client. It
+// parses every ID first (errUnknownID, no request, for a bad one).
+func (r *Reconciliation) roles() *rolesClient {
+	return &rolesClient{rest: r.rest}
 }
 
 // SendGoodbye sends the configured lost role message via DM.
@@ -609,13 +698,13 @@ func (r *Reconciliation) SendGoodbye(id string) {
 		return
 	}
 
-	ch, err := r.session.UserChannelCreate(id)
+	chID, err := r.dmChannel(id)
 	if err != nil {
 		r.log.Warnf("Could not send goodbye to %s: create DM: %v", id, err)
 		return
 	}
 
-	if _, err := r.session.ChannelMessageSend(ch.ID, r.cfg.Discord.LostRoleMessage); err != nil {
+	if _, err := r.rest.CreateMessage(chID, discord.MessageCreate{Content: r.cfg.Discord.LostRoleMessage}); err != nil {
 		r.log.Warnf("Could not send goodbye to %s: %v", id, err)
 	}
 }
@@ -628,11 +717,14 @@ func (r *Reconciliation) RemoveRoles(user *store.Human) {
 		return
 	}
 
+	rc := r.roles()
 	for guildID, guildDetails := range subscriptions {
-		member, err := r.session.GuildMember(guildID, user.ID)
+		// An unparseable guild or user ID fails with errUnknownID (no
+		// request) and is warned about below, like any other lookup error.
+		member, err := rc.GuildMember(guildID, user.ID)
 		if err != nil {
 			// 404 = user not in guild, skip silently.
-			if restErr, ok := err.(*discordgo.RESTError); ok && restErr.Response != nil && restErr.Response.StatusCode == 404 {
+			if disgoutil.RESTStatus(err) == 404 {
 				continue
 			}
 			r.log.Warnf("RemoveRoles: fetch member %s from guild %s: %v", user.ID, guildID, err)
@@ -648,7 +740,7 @@ func (r *Reconciliation) RemoveRoles(user *store.Human) {
 		for roleName, roleID := range guildDetails.Roles {
 			if memberRoleSet[roleID] {
 				r.log.Infof("Disable user %s removed role %s", user.ID, roleName)
-				if err := r.session.GuildMemberRoleRemove(guildID, user.ID, roleID); err != nil {
+				if err := rc.GuildMemberRoleRemove(guildID, user.ID, roleID); err != nil {
 					r.log.Warnf("RemoveRoles: remove role %s from %s: %v", roleID, user.ID, err)
 				}
 			}
@@ -659,7 +751,7 @@ func (r *Reconciliation) RemoveRoles(user *store.Human) {
 			for roleName, roleID := range exclusiveGroup {
 				if memberRoleSet[roleID] {
 					r.log.Infof("Disable user %s removed role %s", user.ID, roleName)
-					if err := r.session.GuildMemberRoleRemove(guildID, user.ID, roleID); err != nil {
+					if err := rc.GuildMemberRoleRemove(guildID, user.ID, roleID); err != nil {
 						r.log.Warnf("RemoveRoles: remove exclusive role %s from %s: %v", roleID, user.ID, err)
 					}
 				}
@@ -678,14 +770,20 @@ func (r *Reconciliation) SyncDiscordChannels(syncNames, syncNotes, removeInvalid
 		return
 	}
 
+	rc := r.roles()
 	for _, user := range channels {
 		r.log.Debugf("Check channel %s %s", user.ID, user.Name)
 
-		channel, err := r.session.Channel(user.ID)
+		channel, err := rc.Channel(user.ID)
 		if err != nil {
+			// Not a snowflake: no request, and never disabled as if deleted.
+			if errors.Is(err, errUnknownID) {
+				r.log.Warnf("Problem accessing channel %s %s: not a valid channel ID", user.ID, user.Name)
+				continue
+			}
 			// Check for 10003 (Unknown Channel).
-			if restErr, ok := err.(*discordgo.RESTError); ok && restErr.Response != nil {
-				if restErr.Response.StatusCode == 404 {
+			if status := disgoutil.RESTStatus(err); status != 0 {
+				if status == 404 {
 					if removeInvalidChannels {
 						r.log.Infof("Disable channel %s %s", user.ID, user.Name)
 						if err := func() error {
@@ -709,23 +807,23 @@ func (r *Reconciliation) SyncDiscordChannels(syncNames, syncNotes, removeInvalid
 		// Build notes describing the channel's location in the guild hierarchy.
 		// Channels: "GuildName / CategoryName"
 		// Threads:  "GuildName / CategoryName / ChannelName"
-		isThread := channel.Type == discordgo.ChannelTypeGuildPublicThread ||
-			channel.Type == discordgo.ChannelTypeGuildPrivateThread ||
-			channel.Type == discordgo.ChannelTypeGuildNewsThread
+		isThread := channel.Type == discordroles.ChannelPublicThread ||
+			channel.Type == discordroles.ChannelPrivateThread ||
+			channel.Type == discordroles.ChannelNewsThread
 
 		notes := ""
 		if channel.GuildID != "" {
-			guild, err := r.session.Guild(channel.GuildID)
+			guild, err := rc.Guild(channel.GuildID)
 			if err == nil && guild != nil {
 				notes = guild.Name
 			}
 			if channel.ParentID != "" {
-				parent, err := r.session.Channel(channel.ParentID)
+				parent, err := rc.Channel(channel.ParentID)
 				if err == nil && parent != nil {
 					if isThread {
 						// For threads, ParentID is the channel. Get the category from the channel's ParentID.
 						if parent.ParentID != "" {
-							category, err := r.session.Channel(parent.ParentID)
+							category, err := rc.Channel(parent.ParentID)
 							if err == nil && category != nil {
 								notes += " / " + category.Name
 							}

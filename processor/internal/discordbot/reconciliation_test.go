@@ -96,7 +96,7 @@ func TestReconcileSingleUser_UnknownUser(t *testing.T) {
 	r := newTestReconciliation(ms, cfg)
 
 	// Must not panic.
-	r.ReconcileSingleUser("unknown-user-id", false)
+	r.ReconcileSingleUser("900001", false)
 
 	// Get was called to look up the human record.
 	gotGet := false
@@ -123,7 +123,7 @@ func TestReconcileSingleUser_KnownUser_StillActive(t *testing.T) {
 	cfg := minimalConfig()
 	ms := store.NewMockHumanStore()
 	ms.AddHuman(&store.Human{
-		ID:           "user-active",
+		ID:           "900002",
 		Type:         "discord:user",
 		Enabled:      true,
 		AdminDisable: false,
@@ -131,7 +131,7 @@ func TestReconcileSingleUser_KnownUser_StillActive(t *testing.T) {
 	})
 	r := newTestReconciliation(ms, cfg)
 
-	r.ReconcileSingleUser("user-active", false)
+	r.ReconcileSingleUser("900002", false)
 
 	for _, c := range ms.Calls {
 		if c == "Create" || c == "Delete" || c == "SetAdminDisable" {
@@ -185,7 +185,7 @@ func TestReconcileUser_EveryoneCommunityRole(t *testing.T) {
 			cfg.Area = config.AreaConfig{Enabled: true, Communities: []config.CommunityConfig{comm}}
 
 			user := &store.Human{
-				ID:                  "member-1",
+				ID:                  "900003",
 				Type:                "discord:user",
 				Enabled:             true,
 				Name:                "Member",

@@ -4,8 +4,8 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
-// channelLookup is the slice of *discordgo.Session channelAncestors needs:
-// the state cache first, the REST API as a fallback.
+// channelLookup is what channelAncestors needs: the gateway cache first, the
+// REST API as a fallback.
 type channelLookup interface {
 	stateChannel(id string) (*discordgo.Channel, error)
 	apiChannel(id string) (*discordgo.Channel, error)
@@ -13,7 +13,6 @@ type channelLookup interface {
 
 type sessionChannels struct {
 	b *Bot
-	s *discordgo.Session
 }
 
 func (c sessionChannels) stateChannel(id string) (*discordgo.Channel, error) {
@@ -24,8 +23,14 @@ func (c sessionChannels) stateChannel(id string) (*discordgo.Channel, error) {
 	return &discordgo.Channel{ID: ch.ID, ParentID: ch.ParentID}, nil
 }
 
+// apiChannel reads the channel over disgo REST. An ID that is not a snowflake
+// fails with errUnknownID and no request, so the walk stops there.
 func (c sessionChannels) apiChannel(id string) (*discordgo.Channel, error) {
-	return c.s.Channel(id)
+	ch, err := c.b.fetchChannel(id)
+	if err != nil {
+		return nil, err
+	}
+	return &discordgo.Channel{ID: ch.ID, ParentID: ch.ParentID}, nil
 }
 
 // channelAncestors returns the IDs above a guild channel that delegated
@@ -34,10 +39,10 @@ func (c sessionChannels) apiChannel(id string) (*discordgo.Channel, error) {
 // category (channel.parentId); NG passed nothing, so category-keyed
 // delegation never granted access (#286).
 func channelAncestors(b *Bot, channelID string) []string {
-	if b == nil || b.session == nil {
+	if b == nil || b.rest == nil {
 		return nil
 	}
-	return ancestorsVia(sessionChannels{b: b, s: b.session}, channelID)
+	return ancestorsVia(sessionChannels{b: b}, channelID)
 }
 
 func ancestorsVia(l channelLookup, channelID string) []string {
