@@ -113,16 +113,18 @@ func New(ctx context.Context, cfg Config) (*Bot, error) {
 		discordgo.IntentsMessageContent |
 		discordgo.IntentsGuildMessageReactions
 
-	session.AddHandler(b.onMessageCreate)
+	// Every handler goes through recoverHandler: discordgo runs each in its
+	// own goroutine without a recover, so a panic would end the process.
+	session.AddHandler(recoverHandler("MESSAGE_CREATE", b.onMessageCreate))
 
 	// Reconciliation event handlers.
-	session.AddHandler(b.onGuildMemberUpdate)
-	session.AddHandler(b.onGuildMemberRemove)
-	session.AddHandler(b.onChannelDelete)
-	session.AddHandler(b.onThreadDelete)
+	session.AddHandler(recoverHandler("GUILD_MEMBER_UPDATE", b.onGuildMemberUpdate))
+	session.AddHandler(recoverHandler("GUILD_MEMBER_REMOVE", b.onGuildMemberRemove))
+	session.AddHandler(recoverHandler("CHANNEL_DELETE", b.onChannelDelete))
+	session.AddHandler(recoverHandler("THREAD_DELETE", b.onThreadDelete))
 
 	// Thread-join button interactions.
-	session.AddHandler(b.onInteractionCreate)
+	session.AddHandler(recoverHandler("INTERACTION_CREATE", b.onInteractionCreate))
 
 	// Construct the slash dispatcher when enabled. Attach binds it to the
 	// session and shared deps; the actual ApplicationCommandBulkOverwrite
@@ -482,6 +484,12 @@ func (b *Bot) Close() {
 }
 
 func (b *Bot) onMessageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
+	// discordgo still dispatches an event it failed to decode, so the
+	// message can arrive empty (e.g. a component type it doesn't know).
+	if m == nil || m.Message == nil || m.Author == nil ||
+		s == nil || s.State == nil || s.State.User == nil {
+		return
+	}
 	// Ignore own messages
 	if m.Author.ID == s.State.User.ID {
 		return
