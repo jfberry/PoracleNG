@@ -296,7 +296,7 @@ type DiscordConfig struct {
 	// Token is the bot token (or list of tokens) used by the REST
 	// delivery path: DM creation, channel sends, thread sends, edits,
 	// TTH-deletes. When CommandToken is empty this token also drives
-	// the gateway side (discordgo connection + command handling +
+	// the gateway side (disgo gateway connection + command handling +
 	// reconciliation), preserving single-bot operation.
 	Token any `toml:"token"` // string or []string
 	// CommandToken, when set, splits the bot in two: this token runs
@@ -399,7 +399,7 @@ func (c DiscordConfig) DiscordTokens() []string {
 	return tomlTokens(c.Token)
 }
 
-// DiscordGatewayToken returns the bot token used for the discordgo
+// DiscordGatewayToken returns the bot token used for the Discord
 // gateway connection: command handling, reconciliation, role
 // management. Falls back to the first delivery token when
 // CommandToken is empty (single-bot operation, the historic
