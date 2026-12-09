@@ -2,6 +2,7 @@ package discordbot
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/pokemon/poracleng/processor/internal/config"
@@ -79,6 +80,28 @@ func TestReconcileUserNow_Routes(t *testing.T) {
 	found := slices.Contains(ms.Calls, "Get")
 	if !found {
 		t.Fatalf("expected 'Get' call in store.Calls, got %v", ms.Calls)
+	}
+}
+
+// TestReconcileUserNow_InvalidID: an ID that is not a snowflake is an
+// error (the admin command shows it), not a silent success, and nothing is
+// read or written.
+func TestReconcileUserNow_InvalidID(t *testing.T) {
+	cfg := minimalConfig()
+	ms := store.NewMockHumanStore()
+	b := &Bot{
+		Cfg:            cfg,
+		reconciliation: newTestReconciliation(ms, cfg),
+	}
+
+	for _, id := range []string{"abc", "", "-1", "12x"} {
+		err := b.ReconcileUserNow(id)
+		if err == nil || !strings.Contains(err.Error(), "not a valid Discord user ID") {
+			t.Errorf("ReconcileUserNow(%q) = %v, want an invalid-ID error", id, err)
+		}
+	}
+	if len(ms.Calls) != 0 {
+		t.Errorf("store calls = %v, want none", ms.Calls)
 	}
 }
 

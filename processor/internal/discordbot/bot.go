@@ -1221,10 +1221,14 @@ func (b *Bot) postRegisterHook() func(string) {
 // removeInvalidUsers mirrors the operator's [reconciliation.discord] remove_invalid_users
 // config flag so on-demand behaviour is consistent with the periodic sync.
 //
-// Returns ErrReconciliationDisabled if reconciliation is not configured.
+// Returns ErrReconciliationDisabled if reconciliation is not configured, and
+// an error when userID is not a snowflake (nothing is checked then).
 func (b *Bot) ReconcileUserNow(userID string) error {
 	if b.reconciliation == nil {
 		return ErrReconciliationDisabled
+	}
+	if _, ok := disgoutil.ParseID(userID); !ok {
+		return fmt.Errorf("%q is not a valid Discord user ID", userID)
 	}
 	b.reconciliation.ReconcileSingleUser(userID, b.Cfg.Reconciliation.Discord.RemoveInvalidUsers)
 	return nil
