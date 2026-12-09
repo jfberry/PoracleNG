@@ -102,9 +102,17 @@ type Config struct {
 	ClearGuildSlash bool
 }
 
-// newRESTClient builds the disgo REST client. It performs no I/O.
+// newRESTClient builds the disgo REST client. It performs no I/O. Its
+// transport retries a 502 on idempotent requests (retry502Transport); the
+// 20s timeout is disgo's default.
 func newRESTClient(token string) rest.Rest {
-	return rest.New(rest.NewClient(token, rest.WithLogger(disgoutil.NewSlogLogger())))
+	httpClient := &http.Client{
+		Timeout:   20 * time.Second,
+		Transport: newRetry502Transport(http.DefaultTransport),
+	}
+	return rest.New(rest.NewClient(token,
+		rest.WithLogger(disgoutil.NewSlogLogger()),
+		rest.WithHTTPClient(httpClient)))
 }
 
 // gatewayIntents are the gateway intents the bot asks for. GUILDS was added
