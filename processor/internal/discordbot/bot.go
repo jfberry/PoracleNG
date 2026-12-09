@@ -15,11 +15,13 @@ import (
 	"time"
 
 	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/rest"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/bot/commands"
 	"github.com/pokemon/poracleng/processor/internal/delivery"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/disgoutil"
 	reconcilesentinel "github.com/pokemon/poracleng/processor/internal/discordbot/reconcile"
 	"github.com/pokemon/poracleng/processor/internal/discordbot/slash"
 	"github.com/pokemon/poracleng/processor/internal/discordroles"
@@ -38,6 +40,7 @@ func slashCachePath(baseDir string) string {
 type Bot struct {
 	bot.BotDeps
 	session        *discordgo.Session
+	rest           rest.Rest // disgo REST client; callers move over from session in a later step
 	nlpParser      *nlp.Parser
 	reconciliation *Reconciliation
 	stopCh         chan struct{}
@@ -84,6 +87,11 @@ type Config struct {
 	ClearGuildSlash bool
 }
 
+// newRESTClient builds the disgo REST client. It performs no I/O.
+func newRESTClient(token string) rest.Rest {
+	return rest.New(rest.NewClient(token, rest.WithLogger(disgoutil.NewSlogLogger())))
+}
+
 // New creates and starts a Discord bot, retrying transient gateway failures until
 // connected or ctx is cancelled. Returns the bot (for shutdown) or an error.
 func New(ctx context.Context, cfg Config) (*Bot, error) {
@@ -95,6 +103,7 @@ func New(ctx context.Context, cfg Config) (*Bot, error) {
 	b := &Bot{
 		BotDeps:       cfg.BotDeps,
 		session:       session,
+		rest:          newRESTClient(cfg.Token),
 		nlpParser:     cfg.NLPParser,
 		stopCh:        make(chan struct{}),
 		clickCooldown: newClickCooldownMap(),
@@ -472,6 +481,11 @@ func (b *Bot) Close() {
 	}
 	if b.session != nil {
 		b.session.Close()
+	}
+	if b.rest != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		b.rest.Close(ctx)
 	}
 }
 
