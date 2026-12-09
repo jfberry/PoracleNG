@@ -18,7 +18,6 @@ import (
 	"time"
 	_ "time/tzdata" // embed IANA timezone database as fallback
 
-	"github.com/bwmarrin/discordgo"
 	"github.com/gin-gonic/gin"
 	"github.com/jmoiron/sqlx"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -36,6 +35,7 @@ import (
 	"github.com/pokemon/poracleng/processor/internal/delivery"
 	"github.com/pokemon/poracleng/processor/internal/discordbot"
 	"github.com/pokemon/poracleng/processor/internal/discordbot/slash"
+	"github.com/pokemon/poracleng/processor/internal/discordroles"
 	"github.com/pokemon/poracleng/processor/internal/dts"
 	"github.com/pokemon/poracleng/processor/internal/enrichment"
 	"github.com/pokemon/poracleng/processor/internal/gamedata"
@@ -539,9 +539,9 @@ func main() {
 	// Human endpoints — Gin handles path parameter conflicts natively
 	var discordBot atomic.Pointer[discordbot.Bot]
 	roleDeps := &api.RoleDeps{
-		SessionFunc: func() *discordgo.Session {
+		ClientFunc: func() discordroles.Client {
 			if b := discordBot.Load(); b != nil {
-				return b.Session()
+				return b.RolesClient()
 			}
 			return nil
 		},
@@ -1209,9 +1209,9 @@ func main() {
 	// Resolve Discord IDs once the gateway becomes available, even if it
 	// connected after this handler was registered.
 	resolveDeps := api.ResolveDeps{
-		Cache:              resolveCache,
-		Humans:             humanStore,
-		DiscordSessionFunc: roleDeps.SessionFunc,
+		Cache:       resolveCache,
+		Humans:      humanStore,
+		DiscordFunc: roleDeps.ClientFunc,
 	}
 	if telegramBot != nil {
 		resolveDeps.TelegramAPI = telegramBot.API()

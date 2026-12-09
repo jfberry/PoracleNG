@@ -34,8 +34,9 @@ type Config struct {
 
 type Dispatcher struct {
 	cfg         Config
-	session     *discordgo.Session // set by Attach()
-	appID       string             // set after session.Open()
+	session     *discordgo.Session  // set by Attach()
+	roles       discordroles.Client // set by Attach()
+	appID       string              // set after session.Open()
 	deps        *bot.BotDeps
 	registry    *bot.Registry
 	bundle      *i18n.Bundle
@@ -91,8 +92,9 @@ func (d *Dispatcher) SetAppID(id string) {
 	d.appID = id
 }
 
-func (d *Dispatcher) Attach(s *discordgo.Session, deps *bot.BotDeps, registry *bot.Registry, bundle *i18n.Bundle, cfg *config.Config) {
+func (d *Dispatcher) Attach(s *discordgo.Session, roles discordroles.Client, deps *bot.BotDeps, registry *bot.Registry, bundle *i18n.Bundle, cfg *config.Config) {
 	d.session = s
+	d.roles = roles
 	d.deps = deps
 	d.registry = registry
 	d.bundle = bundle
@@ -619,10 +621,10 @@ func (d *Dispatcher) lookupRoles(ic *discordgo.InteractionCreate, userID string)
 	if ic != nil && ic.Member != nil {
 		return discordroles.MemberRoleIDs(ic.GuildID, ic.Member.Roles)
 	}
-	if d.session == nil || d.cfgRoot == nil || len(d.cfgRoot.Discord.Guilds) == 0 || userID == "" {
+	if d.roles == nil || d.cfgRoot == nil || len(d.cfgRoot.Discord.Guilds) == 0 || userID == "" {
 		return nil
 	}
-	roleIDs, err := discordroles.GetUserRoleIDs(d.session, d.cfgRoot.Discord.Guilds, userID)
+	roleIDs, err := discordroles.GetUserRoleIDs(d.roles, d.cfgRoot.Discord.Guilds, userID)
 	if err != nil {
 		return nil
 	}

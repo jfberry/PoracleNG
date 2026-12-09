@@ -6,11 +6,11 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
 	gotgbot "github.com/go-telegram/bot"
 	"github.com/jellydator/ttlcache/v3"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
+	"github.com/pokemon/poracleng/processor/internal/discordroles"
 	"github.com/pokemon/poracleng/processor/internal/store"
 )
 
@@ -24,11 +24,11 @@ type HumanLookup interface {
 
 // ResolveDeps holds dependencies for the resolve handler.
 type ResolveDeps struct {
-	DiscordSession     *discordgo.Session        // nil if Discord not configured
-	DiscordSessionFunc func() *discordgo.Session // read for each request when the gateway may connect later
-	TelegramAPI        *gotgbot.Bot              // nil if Telegram not configured
-	Humans             HumanLookup               // nil if not wired (lookup is skipped)
-	Cache              *ttlcache.Cache[string, any]
+	Discord     discordroles.Client        // nil if Discord not configured
+	DiscordFunc func() discordroles.Client // read for each request when the gateway may connect later
+	TelegramAPI *gotgbot.Bot               // nil if Telegram not configured
+	Humans      HumanLookup                // nil if not wired (lookup is skipped)
+	Cache       *ttlcache.Cache[string, any]
 }
 
 // NewResolveCache creates a ttlcache for resolved IDs with 10 minute TTL.
@@ -85,7 +85,7 @@ func resolveAnyDestination(ctx context.Context, deps ResolveDeps, id string) map
 	}
 
 	// 2. Discord — try every category for any unknown ID
-	if deps.DiscordSession != nil {
+	if deps.Discord != nil {
 		if r := resolveDiscordChannel(deps, id); r != nil {
 			return mergeResolved(humansResult, r, "discord:channel")
 		}
@@ -126,7 +126,7 @@ func resolveAnyDestination(ctx context.Context, deps ResolveDeps, id string) map
 func isPlatformVerifiable(humansType string, deps ResolveDeps) bool {
 	switch humansType {
 	case "discord:user", "discord:channel", "discord:thread":
-		return deps.DiscordSession != nil
+		return deps.Discord != nil
 	case "telegram:user", "telegram:channel", "telegram:group":
 		return deps.TelegramAPI != nil
 	}
@@ -171,7 +171,7 @@ func cachedResolve(deps ResolveDeps, key string, fetch func() map[string]any) ma
 
 func resolveDiscordUser(deps ResolveDeps, id string) map[string]any {
 	return cachedResolve(deps, "discord:user:"+id, func() map[string]any {
-		user, err := deps.DiscordSession.User(id)
+		user, err := deps.Discord.User(id)
 		if err != nil {
 			return nil
 		}
@@ -186,23 +186,21 @@ func resolveDiscordUser(deps ResolveDeps, id string) map[string]any {
 func resolveDiscordRole(deps ResolveDeps, id string) map[string]any {
 	return cachedResolve(deps, "discord:role:"+id, func() map[string]any {
 		// Search all guilds the bot is in
-		for _, guild := range deps.DiscordSession.State.Guilds {
-			roles, err := deps.DiscordSession.GuildRoles(guild.ID)
+		for _, guildID := range deps.Discord.GuildIDs() {
+			roles, err := deps.Discord.GuildRoles(guildID)
 			if err != nil {
 				continue
 			}
 			for _, r := range roles {
 				if r.ID == id {
-					guildName := guild.Name
-					if guildName == "" {
-						if g, err := deps.DiscordSession.Guild(guild.ID); err == nil {
-							guildName = g.Name
-						}
+					guildName := ""
+					if g, err := deps.Discord.Guild(guildID); err == nil {
+						guildName = g.Name
 					}
 					return map[string]any{
 						"name":    r.Name,
 						"guild":   guildName,
-						"guildId": guild.ID,
+						"guildId": guildID,
 					}
 				}
 			}
@@ -213,7 +211,7 @@ func resolveDiscordRole(deps ResolveDeps, id string) map[string]any {
 
 func resolveDiscordChannel(deps ResolveDeps, id string) map[string]any {
 	return cachedResolve(deps, "discord:channel:"+id, func() map[string]any {
-		ch, err := deps.DiscordSession.Channel(id)
+		ch, err := deps.Discord.Channel(id)
 		if err != nil {
 			return nil
 		}
@@ -222,13 +220,13 @@ func resolveDiscordChannel(deps ResolveDeps, id string) map[string]any {
 			"type": channelTypeName(ch.Type),
 		}
 		if ch.GuildID != "" {
-			if g, err := deps.DiscordSession.Guild(ch.GuildID); err == nil {
+			if g, err := deps.Discord.Guild(ch.GuildID); err == nil {
 				result["guild"] = g.Name
 				result["guildId"] = ch.GuildID
 			}
 		}
 		if ch.ParentID != "" {
-			if parent, err := deps.DiscordSession.Channel(ch.ParentID); err == nil {
+			if parent, err := deps.Discord.Channel(ch.ParentID); err == nil {
 				result["categoryName"] = parent.Name
 			}
 		}
@@ -238,7 +236,7 @@ func resolveDiscordChannel(deps ResolveDeps, id string) map[string]any {
 
 func resolveDiscordGuild(deps ResolveDeps, id string) map[string]any {
 	return cachedResolve(deps, "discord:guild:"+id, func() map[string]any {
-		g, err := deps.DiscordSession.Guild(id)
+		g, err := deps.Discord.Guild(id)
 		if err != nil {
 			return nil
 		}
@@ -265,17 +263,17 @@ func resolveTelegramChat(ctx context.Context, deps ResolveDeps, id string) map[s
 	})
 }
 
-func channelTypeName(t discordgo.ChannelType) string {
+func channelTypeName(t discordroles.ChannelType) string {
 	switch t {
-	case discordgo.ChannelTypeGuildText:
+	case discordroles.ChannelText:
 		return "text"
-	case discordgo.ChannelTypeGuildVoice:
+	case discordroles.ChannelVoice:
 		return "voice"
-	case discordgo.ChannelTypeGuildCategory:
+	case discordroles.ChannelCategory:
 		return "category"
-	case discordgo.ChannelTypeGuildNews:
+	case discordroles.ChannelNews:
 		return "news"
-	case discordgo.ChannelTypeGuildStageVoice:
+	case discordroles.ChannelStageVoice:
 		return "stage"
 	default:
 		return fmt.Sprintf("type_%d", t)

@@ -4,10 +4,10 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
 	"github.com/gin-gonic/gin"
 
 	"github.com/pokemon/poracleng/processor/internal/config"
+	"github.com/pokemon/poracleng/processor/internal/discordroles"
 	"github.com/pokemon/poracleng/processor/internal/store"
 )
 
@@ -37,9 +37,9 @@ func newV2RolesTestAPI(t *testing.T, cfg *config.Config) (*gin.Engine, *store.Mo
 		cfg = &config.Config{}
 	}
 	deps := &RoleDeps{
-		SessionFunc: func() *discordgo.Session { return nil },
-		Config:      cfg,
-		Humans:      humans,
+		ClientFunc: func() discordroles.Client { return nil },
+		Config:     cfg,
+		Humans:     humans,
 	}
 	RegisterV2Roles(humaAPI, deps)
 	return r, humans

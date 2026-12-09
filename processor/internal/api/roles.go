@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/bwmarrin/discordgo"
 	"github.com/gin-gonic/gin"
 	log "github.com/sirupsen/logrus"
 
@@ -15,20 +14,20 @@ import (
 
 // RoleDeps holds dependencies for the role API endpoints.
 type RoleDeps struct {
-	// SessionFunc returns the Discord session, or nil if the bot is not running.
+	// ClientFunc returns the Discord client, or nil if the bot is not running.
 	// This is a function rather than a direct pointer because the Discord bot may
 	// be initialized after routes are registered.
-	SessionFunc func() *discordgo.Session
-	Config      *config.Config
-	Humans      store.HumanStore
+	ClientFunc func() discordroles.Client
+	Config     *config.Config
+	Humans     store.HumanStore
 }
 
-// session returns the current Discord session from the deps, or nil.
-func (d *RoleDeps) session() *discordgo.Session {
-	if d.SessionFunc == nil {
+// session returns the current Discord client from the deps, or nil.
+func (d *RoleDeps) session() discordroles.Client {
+	if d.ClientFunc == nil {
 		return nil
 	}
-	return d.SessionFunc()
+	return d.ClientFunc()
 }
 
 // HandleGetRoles returns the GET /api/humans/{id}/roles handler.

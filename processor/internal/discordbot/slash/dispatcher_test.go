@@ -47,7 +47,7 @@ func TestAttachStoresSessionAndDeps(t *testing.T) {
 	bundle := &i18n.Bundle{}
 	cfg := &config.Config{}
 
-	d.Attach(s, deps, reg, bundle, cfg)
+	d.Attach(s, nil, deps, reg, bundle, cfg)
 
 	if d.session != s {
 		t.Error("session not stored")

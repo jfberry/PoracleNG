@@ -96,7 +96,7 @@ func (b *Bot) handleRoleList(s *discordgo.Session, m *discordgo.MessageCreate,
 	},
 	membershipOnly bool) {
 
-	guilds, _ := discordroles.ListUserRolesAcrossGuilds(s, roleSubMap, targetID)
+	guilds, _ := discordroles.ListUserRolesAcrossGuilds(NewRolesClient(s), roleSubMap, targetID)
 
 	var sb strings.Builder
 	if membershipOnly {
