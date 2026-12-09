@@ -3,7 +3,6 @@ package slash
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -836,7 +835,7 @@ func (d *Dispatcher) logInvocation(s *discordgo.Session, ic *discordgo.Interacti
 	if ic.GuildID != "" {
 		source = fmt.Sprintf("<#%s>", ic.ChannelID)
 	}
-	logMsg := fmt.Sprintf("Slash from %s (%s) in %s: %s", user.Username, user.ID, source, formatSlashInvocation(ic))
+	logMsg := fmt.Sprintf("Slash from %s (%s) in %s: %s", user.Username, user.ID, source, formatInvocation(invocationFromDiscordgo(ic.ApplicationCommandData())))
 	sent, err := s.ChannelMessageSend(d.cfgRoot.Discord.DmLogChannelID, logMsg)
 	if err != nil {
 		log.WithError(err).Warn("slash: failed to post invocation log entry")
@@ -850,36 +849,4 @@ func (d *Dispatcher) logInvocation(s *discordgo.Session, ic *discordgo.Interacti
 		time.Sleep(delay)
 		s.ChannelMessageDelete(channelID, messageID) //nolint:errcheck
 	}(d.cfgRoot.Discord.DmLogChannelID, sent.ID)
-}
-
-// formatSlashInvocation reconstructs the slash command the user typed,
-// e.g. "/info pokemon name:pikachu" or "/track pokemon:pikachu iv:90".
-// Walks Options recursively so sub-commands (Type 1) and sub-command
-// groups (Type 2) render as positional tokens, while value options
-// render as key:value.
-func formatSlashInvocation(ic *discordgo.InteractionCreate) string {
-	data := ic.ApplicationCommandData()
-	var sb strings.Builder
-	sb.WriteByte('/')
-	sb.WriteString(data.Name)
-	appendSlashOptions(&sb, data.Options)
-	return sb.String()
-}
-
-func appendSlashOptions(sb *strings.Builder, opts []*discordgo.ApplicationCommandInteractionDataOption) {
-	for _, opt := range opts {
-		if opt == nil {
-			continue
-		}
-		sb.WriteByte(' ')
-		switch opt.Type {
-		case discordgo.ApplicationCommandOptionSubCommand, discordgo.ApplicationCommandOptionSubCommandGroup:
-			sb.WriteString(opt.Name)
-			appendSlashOptions(sb, opt.Options)
-		default:
-			sb.WriteString(opt.Name)
-			sb.WriteByte(':')
-			fmt.Fprintf(sb, "%v", opt.Value)
-		}
-	}
 }
