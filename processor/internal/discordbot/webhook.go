@@ -5,16 +5,75 @@ import (
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/db"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/disgoutil"
+	"github.com/pokemon/poracleng/processor/internal/discordroles"
 	"github.com/pokemon/poracleng/processor/internal/store"
 )
 
-func (b *Bot) handleWebhook(s *discordgo.Session, m *discordgo.MessageCreate, args []string) {
+// formatWebhookURL is the execute URL stored for a webhook human. The format is
+// fixed: existing rows hold it as their ID.
+func formatWebhookURL(id, token string) string {
+	return fmt.Sprintf("https://discord.com/api/webhooks/%s/%s", id, token)
+}
+
+// webhookToken is a webhook's token; only incoming webhooks have one, so
+// other kinds give "" (discordgo also left Token empty for them).
+func webhookToken(w discord.Webhook) string {
+	switch h := w.(type) {
+	case discord.IncomingWebhook:
+		return h.Token
+	case *discord.IncomingWebhook:
+		return h.Token
+	}
+	return ""
+}
+
+// channelWebhooks lists a channel's webhooks.
+func (b *Bot) channelWebhooks(channelID string) ([]discord.Webhook, error) {
+	ids, err := parseIDs(channelID)
+	if err != nil {
+		return nil, err
+	}
+	return b.rest.GetWebhooks(ids[0])
+}
+
+// createWebhook creates a webhook with no avatar in channelID.
+func (b *Bot) createWebhook(channelID, name string) (*discord.IncomingWebhook, error) {
+	ids, err := parseIDs(channelID)
+	if err != nil {
+		return nil, err
+	}
+	wh, err := b.rest.CreateWebhook(ids[0], discord.WebhookCreate{Name: name})
+	if err != nil {
+		return nil, err
+	}
+	if wh == nil {
+		return nil, fmt.Errorf("discord: create webhook in %s: empty response", channelID)
+	}
+	return wh, nil
+}
+
+// fetchChannel reads a channel over REST.
+func (b *Bot) fetchChannel(id string) (*discordroles.Channel, error) {
+	return b.newRolesClient().Channel(id)
+}
+
+// dmText sends text to userID's DM channel, ignoring failures (the callers
+// did so with discordgo too).
+func (b *Bot) dmText(userID, text string) {
+	if ch, err := b.dmChannelID(userID); err == nil {
+		_, _ = b.sendText(ch, text)
+	}
+}
+
+func (b *Bot) handleWebhook(m *discordgo.MessageCreate, args []string) {
 	if !bot.IsAdmin(b.Cfg, "discord", m.Author.ID) {
-		s.MessageReactionAdd(m.ChannelID, m.ID, "🙅")
+		_ = b.react(m.ChannelID, m.ID, "🙅")
 		return
 	}
 
@@ -22,7 +81,7 @@ func (b *Bot) handleWebhook(s *discordgo.Session, m *discordgo.MessageCreate, ar
 
 	// Must be in a guild channel, not DM
 	if isDM {
-		s.ChannelMessageSend(m.ChannelID, "This needs to be run from within a channel on the appropriate guild")
+		_, _ = b.sendText(m.ChannelID, "This needs to be run from within a channel on the appropriate guild")
 		return
 	}
 
@@ -47,119 +106,116 @@ func (b *Bot) handleWebhook(s *discordgo.Session, m *discordgo.MessageCreate, ar
 
 	switch subcommand {
 	case "list":
-		b.handleWebhookList(s, m)
+		b.handleWebhookList(m)
 	case "create":
-		b.handleWebhookCreate(s, m, webhookName)
+		b.handleWebhookCreate(m, webhookName)
 	case "add":
-		b.handleWebhookAdd(s, m, webhookName)
+		b.handleWebhookAdd(m, webhookName)
 	case "remove":
-		b.handleWebhookRemove(s, m, webhookName)
+		b.handleWebhookRemove(m, webhookName)
 	default:
-		s.ChannelMessageSend(m.ChannelID, fmt.Sprintf(
+		_, _ = b.sendText(m.ChannelID, fmt.Sprintf(
 			"Usage: `%swebhook list` | `%swebhook add [name:webhookname]` | `%swebhook remove [name:webhookname]` | `%swebhook create`",
 			prefix, prefix, prefix, prefix))
 	}
 }
 
-func (b *Bot) handleWebhookList(s *discordgo.Session, m *discordgo.MessageCreate) {
-	ch, _ := s.Channel(m.ChannelID)
+func (b *Bot) handleWebhookList(m *discordgo.MessageCreate) {
+	ch, _ := b.fetchChannel(m.ChannelID)
 	channelName := m.ChannelID
 	channelType := "text"
 	if ch != nil {
 		channelName = ch.Name
 		switch ch.Type {
-		case discordgo.ChannelTypeGuildText:
+		case discordroles.ChannelText:
 			channelType = "GUILD_TEXT"
-		case discordgo.ChannelTypeGuildNews:
+		case discordroles.ChannelNews:
 			channelType = "GUILD_NEWS"
 		default:
 			channelType = fmt.Sprintf("type:%d", ch.Type)
 		}
 	}
 
-	hooks, err := s.ChannelWebhooks(m.ChannelID)
+	hooks, err := b.channelWebhooks(m.ChannelID)
 	if err != nil {
 		log.Warnf("discord bot: fetch webhooks for channel %s: %v", m.ChannelID, err)
-		s.ChannelMessageSend(m.ChannelID, "I have not been allowed to manage webhooks! Check bot permissions.")
+		_, _ = b.sendText(m.ChannelID, "I have not been allowed to manage webhooks! Check bot permissions.")
 		return
 	}
 
 	// Send results to DM (matching alerter behavior)
-	dmCh, err := s.UserChannelCreate(m.Author.ID)
+	dmCh, err := b.dmChannelID(m.Author.ID)
 	if err != nil {
 		log.Warnf("discord bot: create DM for webhook list: %v", err)
-		s.ChannelMessageSend(m.ChannelID, "Could not send DM — check your privacy settings")
+		_, _ = b.sendText(m.ChannelID, "Could not send DM — check your privacy settings")
 		return
 	}
 
-	s.ChannelMessageSend(dmCh.ID, fmt.Sprintf("This is %s Channel: %s", channelType, channelName))
+	_, _ = b.sendText(dmCh, fmt.Sprintf("This is %s Channel: %s", channelType, channelName))
 
 	if len(hooks) == 0 {
-		s.ChannelMessageSend(dmCh.ID, "No webhooks found in this channel")
+		_, _ = b.sendText(dmCh, "No webhooks found in this channel")
 		return
 	}
 
 	for _, hook := range hooks {
-		url := fmt.Sprintf("https://discord.com/api/webhooks/%s/%s", hook.ID, hook.Token)
-		s.ChannelMessageSend(dmCh.ID, fmt.Sprintf("%s | %s", hook.Name, url))
+		url := formatWebhookURL(disgoutil.IDString(hook.ID()), webhookToken(hook))
+		_, _ = b.sendText(dmCh, fmt.Sprintf("%s | %s", hook.Name(), url))
 	}
 
-	s.ChannelMessageSend(m.ChannelID, "Webhook list sent to your DMs")
+	_, _ = b.sendText(m.ChannelID, "Webhook list sent to your DMs")
 }
 
-func (b *Bot) handleWebhookCreate(s *discordgo.Session, m *discordgo.MessageCreate, name string) {
+func (b *Bot) handleWebhookCreate(m *discordgo.MessageCreate, name string) {
 	if name == "" {
 		name = bot.PoracleWebhookName
 	}
 
 	// Check if there's already a Poracle webhook
-	hooks, err := s.ChannelWebhooks(m.ChannelID)
+	hooks, err := b.channelWebhooks(m.ChannelID)
 	if err != nil {
 		log.Warnf("discord bot: fetch webhooks: %v", err)
-		s.ChannelMessageSend(m.ChannelID, "Failed to fetch webhooks")
+		_, _ = b.sendText(m.ChannelID, "Failed to fetch webhooks")
 		return
 	}
 
-	dmCh, err := s.UserChannelCreate(m.Author.ID)
+	dmCh, err := b.dmChannelID(m.Author.ID)
 	if err != nil {
 		log.Warnf("discord bot: create DM for webhook create: %v", err)
 		return
 	}
 
 	for _, hook := range hooks {
-		if hook.Name == name {
-			url := fmt.Sprintf("https://discord.com/api/webhooks/%s/%s", hook.ID, hook.Token)
-			s.ChannelMessageSend(dmCh.ID, fmt.Sprintf("There is an existing %s webhook %s", name, url))
+		if hook.Name() == name {
+			url := formatWebhookURL(disgoutil.IDString(hook.ID()), webhookToken(hook))
+			_, _ = b.sendText(dmCh, fmt.Sprintf("There is an existing %s webhook %s", name, url))
 			return
 		}
 	}
 
-	wh, err := s.WebhookCreate(m.ChannelID, name, "")
+	wh, err := b.createWebhook(m.ChannelID, name)
 	if err != nil {
 		log.Warnf("discord bot: create webhook in %s: %v", m.ChannelID, err)
-		s.ChannelMessageSend(m.ChannelID, "Failed to create webhook")
+		_, _ = b.sendText(m.ChannelID, "Failed to create webhook")
 		return
 	}
 
-	url := fmt.Sprintf("https://discord.com/api/webhooks/%s/%s", wh.ID, wh.Token)
-	s.ChannelMessageSend(dmCh.ID, fmt.Sprintf("I created a new webhook %s %s", wh.Name, url))
+	url := formatWebhookURL(disgoutil.IDString(wh.ID()), wh.Token)
+	_, _ = b.sendText(dmCh, fmt.Sprintf("I created a new webhook %s %s", wh.Name(), url))
 }
 
-func (b *Bot) handleWebhookAdd(s *discordgo.Session, m *discordgo.MessageCreate, name string) {
+func (b *Bot) handleWebhookAdd(m *discordgo.MessageCreate, name string) {
 	// Check if channel is already registered as bot-controlled
 	existing, _ := b.Humans.Get(m.ChannelID)
 	if existing != nil {
-		dmCh, _ := s.UserChannelCreate(m.Author.ID)
-		if dmCh != nil {
-			s.ChannelMessageSend(dmCh.ID, "This channel is already registered under bot control - `channel remove` first")
-		}
-		s.MessageReactionAdd(m.ChannelID, m.ID, "👌")
+		b.dmText(m.Author.ID, "This channel is already registered under bot control - `channel remove` first")
+		_ = b.react(m.ChannelID, m.ID, "👌")
 		return
 	}
 
 	// Determine webhook name
 	if name == "" {
-		ch, err := s.Channel(m.ChannelID)
+		ch, err := b.fetchChannel(m.ChannelID)
 		if err != nil {
 			log.Warnf("discord bot: get channel for webhook add: %v", err)
 			name = m.ChannelID
@@ -170,11 +226,8 @@ func (b *Bot) handleWebhookAdd(s *discordgo.Session, m *discordgo.MessageCreate,
 
 	// Webhook names cannot contain underscores
 	if strings.Contains(name, "_") {
-		dmCh, _ := s.UserChannelCreate(m.Author.ID)
-		if dmCh != nil {
-			s.ChannelMessageSend(dmCh.ID, "A poracle webhook name cannot contain an underscore (_) - use name parameter to override")
-		}
-		s.MessageReactionAdd(m.ChannelID, m.ID, "👌")
+		b.dmText(m.Author.ID, "A poracle webhook name cannot contain an underscore (_) - use name parameter to override")
+		_ = b.react(m.ChannelID, m.ID, "👌")
 		return
 	}
 
@@ -182,45 +235,42 @@ func (b *Bot) handleWebhookAdd(s *discordgo.Session, m *discordgo.MessageCreate,
 	var count int
 	b.DB.Get(&count, "SELECT COUNT(*) FROM humans WHERE name = ?", name)
 	if count > 0 {
-		dmCh, _ := s.UserChannelCreate(m.Author.ID)
-		if dmCh != nil {
-			s.ChannelMessageSend(dmCh.ID, fmt.Sprintf("A webhook or channel with the name %s already exists", name))
-		}
-		s.MessageReactionAdd(m.ChannelID, m.ID, "👌")
+		b.dmText(m.Author.ID, fmt.Sprintf("A webhook or channel with the name %s already exists", name))
+		_ = b.react(m.ChannelID, m.ID, "👌")
 		return
 	}
 
 	// Create or find a Discord webhook in the channel
 	var webhookURL string
-	hooks, err := s.ChannelWebhooks(m.ChannelID)
+	hooks, err := b.channelWebhooks(m.ChannelID)
 	if err != nil {
 		log.Warnf("discord bot: fetch webhooks for add: %v", err)
-		s.ChannelMessageSend(m.ChannelID, "Failed to fetch webhooks")
+		_, _ = b.sendText(m.ChannelID, "Failed to fetch webhooks")
 		return
 	}
 
-	dmCh, _ := s.UserChannelCreate(m.Author.ID)
+	dmCh, _ := b.dmChannelID(m.Author.ID)
 
 	for _, hook := range hooks {
-		if hook.Name == bot.PoracleWebhookName {
-			webhookURL = fmt.Sprintf("https://discord.com/api/webhooks/%s/%s", hook.ID, hook.Token)
-			if dmCh != nil {
-				s.ChannelMessageSend(dmCh.ID, fmt.Sprintf("There is an existing Poracle webhook %s", webhookURL))
+		if hook.Name() == bot.PoracleWebhookName {
+			webhookURL = formatWebhookURL(disgoutil.IDString(hook.ID()), webhookToken(hook))
+			if dmCh != "" {
+				_, _ = b.sendText(dmCh, fmt.Sprintf("There is an existing Poracle webhook %s", webhookURL))
 			}
 			break
 		}
 	}
 
 	if webhookURL == "" {
-		wh, err := s.WebhookCreate(m.ChannelID, bot.PoracleWebhookName, "")
+		wh, err := b.createWebhook(m.ChannelID, bot.PoracleWebhookName)
 		if err != nil {
 			log.Warnf("discord bot: create webhook in %s: %v", m.ChannelID, err)
-			s.ChannelMessageSend(m.ChannelID, "Failed to create webhook")
+			_, _ = b.sendText(m.ChannelID, "Failed to create webhook")
 			return
 		}
-		webhookURL = fmt.Sprintf("https://discord.com/api/webhooks/%s/%s", wh.ID, wh.Token)
-		if dmCh != nil {
-			s.ChannelMessageSend(dmCh.ID, fmt.Sprintf("I created a new webhook %s %s", wh.Name, webhookURL))
+		webhookURL = formatWebhookURL(disgoutil.IDString(wh.ID()), wh.Token)
+		if dmCh != "" {
+			_, _ = b.sendText(dmCh, fmt.Sprintf("I created a new webhook %s %s", wh.Name(), webhookURL))
 		}
 	}
 
@@ -233,7 +283,7 @@ func (b *Bot) handleWebhookAdd(s *discordgo.Session, m *discordgo.MessageCreate,
 	}
 	if err := b.Humans.Create(h); err != nil {
 		log.Errorf("discord bot: create human for webhook %s: %v", name, err)
-		s.ChannelMessageSend(m.ChannelID, "Failed to register webhook, check logs")
+		_, _ = b.sendText(m.ChannelID, "Failed to register webhook, check logs")
 		return
 	}
 
@@ -242,27 +292,24 @@ func (b *Bot) handleWebhookAdd(s *discordgo.Session, m *discordgo.MessageCreate,
 		log.Warnf("discord bot: create default profile for webhook %s: %v", name, err)
 	}
 
-	s.MessageReactionAdd(m.ChannelID, m.ID, "✅")
+	_ = b.react(m.ChannelID, m.ID, "✅")
 
 	if b.ReloadFunc != nil {
 		b.ReloadFunc()
 	}
 }
 
-func (b *Bot) handleWebhookRemove(s *discordgo.Session, m *discordgo.MessageCreate, name string) {
+func (b *Bot) handleWebhookRemove(m *discordgo.MessageCreate, name string) {
 	// Check if channel is registered as bot-controlled
 	existing, _ := b.Humans.Get(m.ChannelID)
 	if existing != nil {
-		dmCh, _ := s.UserChannelCreate(m.Author.ID)
-		if dmCh != nil {
-			s.ChannelMessageSend(dmCh.ID, "This channel is already registered under bot control - `channel remove` first")
-		}
-		s.MessageReactionAdd(m.ChannelID, m.ID, "👌")
+		b.dmText(m.Author.ID, "This channel is already registered under bot control - `channel remove` first")
+		_ = b.react(m.ChannelID, m.ID, "👌")
 		return
 	}
 
 	if name == "" {
-		ch, err := s.Channel(m.ChannelID)
+		ch, err := b.fetchChannel(m.ChannelID)
 		if err != nil {
 			log.Warnf("discord bot: get channel for webhook remove: %v", err)
 			name = m.ChannelID
@@ -274,21 +321,18 @@ func (b *Bot) handleWebhookRemove(s *discordgo.Session, m *discordgo.MessageCrea
 	var webhookID string
 	err := b.DB.Get(&webhookID, `SELECT id FROM humans WHERE name = ? AND type = 'webhook' LIMIT 1`, name)
 	if err != nil || webhookID == "" {
-		dmCh, _ := s.UserChannelCreate(m.Author.ID)
-		if dmCh != nil {
-			s.ChannelMessageSend(dmCh.ID, fmt.Sprintf("A webhook or channel with the name %s cannot be found", name))
-		}
-		s.MessageReactionAdd(m.ChannelID, m.ID, "👌")
+		b.dmText(m.Author.ID, fmt.Sprintf("A webhook or channel with the name %s cannot be found", name))
+		_ = b.react(m.ChannelID, m.ID, "👌")
 		return
 	}
 
 	if err := db.DeleteHumanAndTracking(b.DB, webhookID); err != nil {
 		log.Errorf("discord bot: delete webhook %s: %v", name, err)
-		s.ChannelMessageSend(m.ChannelID, "Failed to remove webhook, check logs")
+		_, _ = b.sendText(m.ChannelID, "Failed to remove webhook, check logs")
 		return
 	}
 
-	s.MessageReactionAdd(m.ChannelID, m.ID, "✅")
+	_ = b.react(m.ChannelID, m.ID, "✅")
 
 	if b.ReloadFunc != nil {
 		b.ReloadFunc()

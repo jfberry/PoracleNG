@@ -751,7 +751,7 @@ func (b *Bot) onMessageCreate(s *discordgo.Session, m *discordgo.MessageCreate) 
 func (b *Bot) handleDiscordCommand(s *discordgo.Session, m *discordgo.MessageCreate, cmdKey string, args, rawArgs []string, isDM bool) bool {
 	switch cmdKey {
 	case "cmd.channel":
-		b.handleChannel(s, m, args)
+		b.handleChannel(m, args)
 		return true
 	case "cmd.poracle_clean":
 		b.handleClean(m)
@@ -760,7 +760,7 @@ func (b *Bot) handleDiscordCommand(s *discordgo.Session, m *discordgo.MessageCre
 		b.handleIDExport(m, args)
 		return true
 	case "cmd.webhook":
-		b.handleWebhook(s, m, args)
+		b.handleWebhook(m, args)
 		return true
 	case "cmd.role":
 		b.handleRole(s, m, args)
