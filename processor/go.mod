@@ -6,9 +6,10 @@ require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/akrylysov/pogreb v0.10.2
 	github.com/danielgtaylor/huma/v2 v2.41.0
-	// Pinned to master c6fce6d9 (post-v0.20.0): needs gateway fixes #538, #676,
-	// #680 and #686, none of which are in a tagged release yet.
-	github.com/disgoorg/disgo v0.20.1-0.20261208003850-c6fce6d99037
+	// Pinned to master 84243699 (post-v0.20.0): needs gateway fixes #538, #676,
+	// #680 and #686 and the REST rate-limiter race fix #688 (our issue #687),
+	// none of which are in a tagged release yet.
+	github.com/disgoorg/disgo v0.20.1-0.20261210004541-84243699e5ef
 	github.com/disgoorg/snowflake/v2 v2.0.3
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-sql-driver/mysql v1.10.2

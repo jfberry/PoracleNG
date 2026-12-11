@@ -310,7 +310,7 @@ Reconciliation syncs Discord role membership with Poracle user registration. Run
 - disgo gateway events trigger `reconcileSingleUser()` for immediate role change detection
 - Requires `GuildMembers` privileged gateway intent enabled in Discord Developer Portal
 - The gateway also requests the `GUILDS` intent (not privileged, no operator action). Its channel/thread delete events auto-disable the registered Poracle row (`admin_disable = 1`) and post an admin notice. Before the disgo port the bot never received these events, so deletes were silently ignored.
-- The Discord library is `github.com/disgoorg/disgo`, pinned to main commit `c6fce6d9` (the v0.20.0 tag lacks gateway fixes #538, #676, #680, #686). disgo logs are routed into logrus. Design: `docs/superpowers/specs/2026-12-09-disgo-port-design.md`.
+- The Discord library is `github.com/disgoorg/disgo`, pinned to main commit `84243699` (the v0.20.0 tag lacks gateway fixes #538, #676, #680, #686 and the REST rate-limiter race fix #688). disgo logs are routed into logrus. Design: `docs/superpowers/specs/2026-12-09-disgo-port-design.md`.
 
 **Area Security mode** (`[area_security] enabled = true`):
 - Instead of a single `user_role` list, roles are mapped to communities
