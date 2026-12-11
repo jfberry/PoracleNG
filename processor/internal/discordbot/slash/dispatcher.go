@@ -54,6 +54,12 @@ type Dispatcher struct {
 	// localized at registration time.
 	nameToKey map[string]string
 
+	// names maps every registered command/group/sub-command/option name back
+	// to its built-in English name, so an operator rename through
+	// custom.en.json does not hide options from the mappers (#376). Built in
+	// Attach().
+	names slashNames
+
 	// autocompleteRegistry hosts the UserStateLister implementations used by
 	// HandleAutocomplete. Populated in NewDispatcher; HandleAutocomplete
 	// looks up listers by name when routing user-state options
@@ -113,6 +119,7 @@ func (d *Dispatcher) Attach(roles discordroles.Client, restClient rest.Rest, dep
 	d.bundle = bundle
 	d.cfgRoot = cfg
 	d.nameToKey = d.buildNameMap()
+	d.names = buildSlashNames(bundle)
 }
 
 // buildNameMap walks every command key this build supports and computes the
@@ -169,7 +176,7 @@ func (d *Dispatcher) HandleCommand(e *events.ApplicationCommandInteractionCreate
 		return
 	}
 	i := e.ApplicationCommandInteraction
-	d.handleCommand(d.responderFor(e.Respond, i), callerFrom(i), invocationFromDisgo(data))
+	d.handleCommand(d.responderFor(e.Respond, i), callerFrom(i), d.names.canonicalize(invocationFromDisgo(data)))
 }
 
 // responderFor builds the responder for one interaction.
@@ -312,7 +319,7 @@ func (d *Dispatcher) HandleAutocomplete(e *events.AutocompleteInteractionCreate)
 		return
 	}
 	i := e.AutocompleteInteraction
-	d.handleAutocomplete(d.responderFor(e.Respond, i), callerFrom(i), invocationFromDisgoAutocomplete(e.Data))
+	d.handleAutocomplete(d.responderFor(e.Respond, i), callerFrom(i), d.names.canonicalize(invocationFromDisgoAutocomplete(e.Data)))
 }
 
 // handleAutocomplete is HandleAutocomplete after the interaction has been read.
