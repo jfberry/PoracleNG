@@ -1,7 +1,7 @@
 package mappers
 
 import (
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 // untrackRemoveAllSentinel mirrors listers.RemoveAllSentinel — duplicated
@@ -31,30 +31,21 @@ const untrackRemoveAllSentinel = "everything"
 // know which command will ultimately run; it just emits a grammar that works
 // regardless ("remove id:N" is harmless on cmd.untrack, but cmd.untrack is
 // only routed to for "pokemon").
-func Untrack(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string, error) {
-	if len(opts) == 0 {
+func Untrack(inv slashopt.Invocation) ([]string, error) {
+	if inv.Sub == "" {
 		return nil, &MapperError{Key: "error.slash.untrack.no_subcommand"}
 	}
-	sub := opts[0]
-	if sub == nil || sub.Type != discordgo.ApplicationCommandOptionSubCommand {
-		return nil, &MapperError{Key: "error.slash.untrack.no_subcommand"}
-	}
-	var value string
-	for _, o := range sub.Options {
-		if o != nil && o.Name == "tracking" {
-			value = o.StringValue()
-		}
-	}
+	value := inv.String("tracking")
 	if value == "" {
 		return nil, &MapperError{Key: "error.slash.untrack.no_tracking"}
 	}
 
 	removeAll := value == untrackRemoveAllSentinel
 	switch {
-	case sub.Name == "pokemon" && removeAll:
+	case inv.Sub == "pokemon" && removeAll:
 		// !untrack everything — removes all pokemon tracking.
 		return []string{"everything"}, nil
-	case sub.Name == "pokemon":
+	case inv.Sub == "pokemon":
 		return []string{"id:" + value}, nil
 	case removeAll:
 		// !raid remove everything (and per-type equivalents) — the

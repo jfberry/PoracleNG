@@ -5,8 +5,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
-
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/gamedata"
 )
@@ -19,7 +17,7 @@ import (
 //
 // When focused is empty, returns the first 25 entries sorted by label so
 // Discord shows a non-empty starter list on focus.
-func Item(ctx context.Context, deps *bot.BotDeps, focused, userLang string) []*discordgo.ApplicationCommandOptionChoice {
+func Item(ctx context.Context, deps *bot.BotDeps, focused, userLang string) []Choice {
 	if deps == nil || deps.GameData == nil || deps.Translations == nil {
 		return nil
 	}
@@ -63,9 +61,9 @@ func Item(ctx context.Context, deps *bot.BotDeps, focused, userLang string) []*d
 		results = results[:25]
 	}
 
-	out := make([]*discordgo.ApplicationCommandOptionChoice, len(results))
+	out := make([]Choice, len(results))
 	for i, r := range results {
-		out[i] = &discordgo.ApplicationCommandOptionChoice{Name: r.label, Value: r.value}
+		out[i] = Choice{Label: r.label, Value: r.value}
 	}
 	return out
 }

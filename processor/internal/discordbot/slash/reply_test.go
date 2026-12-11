@@ -1,10 +1,13 @@
 package slash
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
 )
@@ -15,7 +18,7 @@ func TestRenderInitialIsAlwaysEphemeral(t *testing.T) {
 	if payload.Content != "hello" {
 		t.Errorf("content=%q", payload.Content)
 	}
-	if payload.Flags != discordgo.MessageFlagsEphemeral {
+	if payload.Flags != discord.MessageFlagEphemeral {
 		t.Error("expected ephemeral")
 	}
 }
@@ -33,31 +36,102 @@ func TestRenderRepliesLongTextSplits(t *testing.T) {
 	}
 }
 
-func TestInteractionUserIDEmptyForMissingUser(t *testing.T) {
-	// sendToDM's early-return guard: an interaction with no Member.User and no
-	// User should yield empty userID, which sendToDM rejects without panicking.
-	ic := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{}}
-	if got := interactionUserID(ic); got != "" {
-		t.Errorf("interactionUserID=%q, want empty", got)
+// sendToDM's early-return guard: a caller with no user ID (an interaction
+// with neither member nor user) fails without a request or a panic.
+func TestSendToDMRejectsMissingUser(t *testing.T) {
+	dm := &fakeDM{}
+	if err := sendToDM(dm, "", bot.Reply{Text: "x"}); err == nil {
+		t.Error("expected an error for an empty user")
+	}
+	if err := sendToDM(dm, "not-a-snowflake", bot.Reply{Text: "x"}); err == nil {
+		t.Error("expected an error for an invalid user ID")
+	}
+	if dm.opened != 0 || len(dm.sent) != 0 {
+		t.Errorf("REST used: opened=%d sent=%v", dm.opened, dm.sent)
 	}
 }
 
-func TestInteractionUserIDPrefersMember(t *testing.T) {
-	ic := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
-		Member: &discordgo.Member{User: &discordgo.User{ID: "member-id"}},
-		User:   &discordgo.User{ID: "user-id"},
-	}}
-	if got := interactionUserID(ic); got != "member-id" {
-		t.Errorf("interactionUserID=%q, want member-id", got)
+// fakeResponder records what the dispatcher sends back for one interaction.
+type fakeResponder struct {
+	deferred  int
+	edits     []discord.MessageUpdate
+	followups []discord.MessageCreate
+	choices   [][]discord.AutocompleteChoice
+	editErr   error
+}
+
+func (f *fakeResponder) deferEphemeral() error { f.deferred++; return nil }
+func (f *fakeResponder) editOriginal(m discord.MessageUpdate) error {
+	f.edits = append(f.edits, m)
+	return f.editErr
+}
+func (f *fakeResponder) followup(m discord.MessageCreate) error {
+	f.followups = append(f.followups, m)
+	return nil
+}
+func (f *fakeResponder) autocomplete(c []discord.AutocompleteChoice) error {
+	f.choices = append(f.choices, c)
+	return nil
+}
+
+// fakeDM records DM channel opens and sends.
+type fakeDM struct {
+	opened int
+	sent   []string
+}
+
+func (f *fakeDM) CreateDMChannel(userID snowflake.ID, _ ...rest.RequestOpt) (*discord.DMChannel, error) {
+	f.opened++
+	var ch discord.DMChannel
+	if err := json.Unmarshal([]byte(`{"id":"500","type":1}`), &ch); err != nil {
+		return nil, err
+	}
+	return &ch, nil
+}
+
+func (f *fakeDM) CreateMessage(channelID snowflake.ID, m discord.MessageCreate, _ ...rest.RequestOpt) (*discord.Message, error) {
+	f.sent = append(f.sent, channelID.String()+":"+m.Content)
+	return &discord.Message{}, nil
+}
+
+// The first reply edits the deferred response; later ones are ephemeral
+// follow-ups. A DM reply goes to the user's DM channel, with a "sent to DM"
+// confirmation as the edit.
+func TestSend_EditThenEphemeralFollowups(t *testing.T) {
+	r := &fakeResponder{}
+	dm := &fakeDM{}
+	err := Send(r, dm, "42", []bot.Reply{
+		{Text: "secret", IsDM: true},
+		{Text: "one"},
+		{Text: "two"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dm.sent) != 1 || dm.sent[0] != "500:secret" {
+		t.Errorf("DM sends = %v", dm.sent)
+	}
+	if len(r.edits) != 1 || r.edits[0].Content == nil || *r.edits[0].Content != "✅ Sent to DM" {
+		t.Fatalf("edits = %+v", r.edits)
+	}
+	if len(r.followups) != 2 || r.followups[0].Content != "one" || r.followups[1].Content != "two" {
+		t.Fatalf("followups = %+v", r.followups)
+	}
+	for _, f := range r.followups {
+		if f.Flags != discord.MessageFlagEphemeral {
+			t.Errorf("follow-up %q is not ephemeral", f.Content)
+		}
 	}
 }
 
-func TestInteractionUserIDFallsBackToUser(t *testing.T) {
-	ic := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
-		User: &discordgo.User{ID: "user-id"},
-	}}
-	if got := interactionUserID(ic); got != "user-id" {
-		t.Errorf("interactionUserID=%q, want user-id", got)
+// An edit with only text leaves embeds untouched (nil, not an empty list).
+func TestSend_TextEditOmitsEmbeds(t *testing.T) {
+	r := &fakeResponder{}
+	if err := Send(r, nil, "42", []bot.Reply{{Text: "hi"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.edits) != 1 || *r.edits[0].Content != "hi" || r.edits[0].Embeds != nil || r.edits[0].Files != nil {
+		t.Errorf("edit = %+v", r.edits)
 	}
 }
 

@@ -18,6 +18,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Discord gateway moved to disgo.** The Discord library behind commands,
+  slash commands, buttons, reconciliation, roles and autocreate is now
+  `disgoorg/disgo` instead of discordgo, which fixes the crash on new
+  component types. Alert delivery is unchanged.
+- **Deleting a registered channel or thread now disables it.** The bot now
+  requests the `GUILDS` intent (not privileged, no operator action). When a
+  registered channel or thread is deleted, its Poracle row is set to
+  `admin_disable = 1` and an admin notice is posted.
+- **Slash commands re-register once on first start.** The command definitions
+  changed, so the first start after upgrading does a one-off bulk overwrite.
+  It is harmless.
 - **Alerts that go out without their map are now logged.** When an alert stops
   waiting for its tile, the processor logs a WARN: `gave up waiting for
   <type> tile after …` when the deadline passed, or `skipped waiting for

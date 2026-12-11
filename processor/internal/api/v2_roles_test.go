@@ -4,17 +4,16 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
 	"github.com/gin-gonic/gin"
 
 	"github.com/pokemon/poracleng/processor/internal/config"
+	"github.com/pokemon/poracleng/processor/internal/discordroles"
 	"github.com/pokemon/poracleng/processor/internal/store"
 )
 
 // newV2RolesTestAPI wires the strict v2 roles endpoints against a mock human
-// store. The Discord session is always nil here: discordgo's *Session is a
-// concrete type that cannot be faithfully stubbed in-process, so these tests
-// cover every path that does NOT require a live gateway — 404 (unknown human),
+// store. The Discord client is always nil here (ClientFunc unset), so these
+// tests cover every path that does NOT need one — 404 (unknown human),
 // 503 (no session for a discord:user), the non-discord:user empty-result path,
 // and the delegated-administration computation (which only needs config + an
 // ID-based match, not a session). The happy-path role list/set against a live
@@ -37,9 +36,9 @@ func newV2RolesTestAPI(t *testing.T, cfg *config.Config) (*gin.Engine, *store.Mo
 		cfg = &config.Config{}
 	}
 	deps := &RoleDeps{
-		SessionFunc: func() *discordgo.Session { return nil },
-		Config:      cfg,
-		Humans:      humans,
+		ClientFunc: func() discordroles.Client { return nil },
+		Config:     cfg,
+		Humans:     humans,
 	}
 	RegisterV2Roles(humaAPI, deps)
 	return r, humans

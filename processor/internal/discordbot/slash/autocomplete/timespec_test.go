@@ -11,7 +11,7 @@ func timeSpecValues(focused string, tr *i18n.Translator) []string {
 	choices := TimeSpec(focused, tr)
 	out := make([]string, 0, len(choices))
 	for _, c := range choices {
-		v, _ := c.Value.(string)
+		v := c.Value
 		out = append(out, v)
 	}
 	return out

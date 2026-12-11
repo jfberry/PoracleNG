@@ -4,8 +4,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
-
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/gamedata"
 )
@@ -21,18 +19,18 @@ import (
 // underlying list, and short-circuits at 25 choices (Discord's hard cap).
 // Choice Value is the canonical lowercase English name so downstream
 // parsers see what the standard Pokemon autocomplete would have emitted.
-func PrependActivePokemon(base []*discordgo.ApplicationCommandOptionChoice, deps *bot.BotDeps, activeIDs []int, userLang string) []*discordgo.ApplicationCommandOptionChoice {
+func PrependActivePokemon(base []Choice, deps *bot.BotDeps, activeIDs []int, userLang string) []Choice {
 	if deps == nil || len(activeIDs) == 0 {
 		return base
 	}
-	out := make([]*discordgo.ApplicationCommandOptionChoice, 0, 25)
+	out := make([]Choice, 0, 25)
 	seen := map[string]bool{}
 	add := func(name, value string) bool {
 		if seen[value] {
 			return false
 		}
 		seen[value] = true
-		out = append(out, &discordgo.ApplicationCommandOptionChoice{Name: name, Value: value})
+		out = append(out, Choice{Label: name, Value: value})
 		return len(out) >= 25
 	}
 	for i, id := range activeIDs {
@@ -48,8 +46,7 @@ func PrependActivePokemon(base []*discordgo.ApplicationCommandOptionChoice, deps
 		}
 	}
 	for _, c := range base {
-		v, _ := c.Value.(string)
-		if add(c.Name, v) {
+		if add(c.Label, c.Value) {
 			return out
 		}
 	}
@@ -61,18 +58,18 @@ func PrependActivePokemon(base []*discordgo.ApplicationCommandOptionChoice, deps
 // which records item IDs from quest webhooks. Label/Value both use the
 // translated item name (the Value contract Item autocomplete uses, so
 // matchItemName resolves cleanly against translated names).
-func PrependActiveItems(base []*discordgo.ApplicationCommandOptionChoice, deps *bot.BotDeps, activeIDs []int, userLang string) []*discordgo.ApplicationCommandOptionChoice {
+func PrependActiveItems(base []Choice, deps *bot.BotDeps, activeIDs []int, userLang string) []Choice {
 	if deps == nil || len(activeIDs) == 0 || deps.Translations == nil {
 		return base
 	}
-	out := make([]*discordgo.ApplicationCommandOptionChoice, 0, 25)
+	out := make([]Choice, 0, 25)
 	seen := map[string]bool{}
 	add := func(name, value string) bool {
 		if seen[value] {
 			return false
 		}
 		seen[value] = true
-		out = append(out, &discordgo.ApplicationCommandOptionChoice{Name: name, Value: value})
+		out = append(out, Choice{Label: name, Value: value})
 		return len(out) >= 25
 	}
 	userTr := deps.Translations.For(userLang)
@@ -93,8 +90,7 @@ func PrependActiveItems(base []*discordgo.ApplicationCommandOptionChoice, deps *
 		}
 	}
 	for _, c := range base {
-		v, _ := c.Value.(string)
-		if add(c.Name, v) {
+		if add(c.Label, c.Value) {
 			return out
 		}
 	}
@@ -111,18 +107,18 @@ func PrependActiveItems(base []*discordgo.ApplicationCommandOptionChoice, deps *
 // Skips IDs that don't resolve to a registered Grunt or to a translated
 // type name (e.g. boss-only IDs that have no TypeID > 0, or unrecognised
 // type IDs).
-func PrependActiveGrunts(base []*discordgo.ApplicationCommandOptionChoice, deps *bot.BotDeps, activeIDs []int, userLang string) []*discordgo.ApplicationCommandOptionChoice {
+func PrependActiveGrunts(base []Choice, deps *bot.BotDeps, activeIDs []int, userLang string) []Choice {
 	if deps == nil || len(activeIDs) == 0 || deps.GameData == nil {
 		return base
 	}
-	out := make([]*discordgo.ApplicationCommandOptionChoice, 0, 25)
+	out := make([]Choice, 0, 25)
 	seen := map[string]bool{}
 	add := func(name, value string) bool {
 		if seen[value] {
 			return false
 		}
 		seen[value] = true
-		out = append(out, &discordgo.ApplicationCommandOptionChoice{Name: name, Value: value})
+		out = append(out, Choice{Label: name, Value: value})
 		return len(out) >= 25
 	}
 	userTr := deps.Translations.For(userLang)
@@ -174,8 +170,7 @@ func PrependActiveGrunts(base []*discordgo.ApplicationCommandOptionChoice, deps 
 		}
 	}
 	for _, c := range base {
-		v, _ := c.Value.(string)
-		if add(c.Name, v) {
+		if add(c.Label, c.Value) {
 			return out
 		}
 	}
@@ -188,18 +183,18 @@ func PrependActiveGrunts(base []*discordgo.ApplicationCommandOptionChoice, deps 
 // string (matching autocomplete.Costume). Caps the boost at 10, dedups by
 // Value, and stops at Discord's 25-choice limit — same contract as
 // PrependActiveItems.
-func PrependRecentCostumes(base []*discordgo.ApplicationCommandOptionChoice, deps *bot.BotDeps, costumeIDs []int, userLang string) []*discordgo.ApplicationCommandOptionChoice {
+func PrependRecentCostumes(base []Choice, deps *bot.BotDeps, costumeIDs []int, userLang string) []Choice {
 	if deps == nil || len(costumeIDs) == 0 || deps.Translations == nil {
 		return base
 	}
-	out := make([]*discordgo.ApplicationCommandOptionChoice, 0, 25)
+	out := make([]Choice, 0, 25)
 	seen := map[string]bool{}
 	add := func(name, value string) bool {
 		if seen[value] {
 			return false
 		}
 		seen[value] = true
-		out = append(out, &discordgo.ApplicationCommandOptionChoice{Name: name, Value: value})
+		out = append(out, Choice{Label: name, Value: value})
 		return len(out) >= 25
 	}
 	enTr := deps.Translations.For("en")
@@ -217,8 +212,7 @@ func PrependRecentCostumes(base []*discordgo.ApplicationCommandOptionChoice, dep
 		}
 	}
 	for _, c := range base {
-		v, _ := c.Value.(string)
-		if add(c.Name, v) {
+		if add(c.Label, c.Value) {
 			return out
 		}
 	}
@@ -229,18 +223,18 @@ func PrependRecentCostumes(base []*discordgo.ApplicationCommandOptionChoice, dep
 // (from RecentActivity.RecentForms) to autocomplete.Form's alphabetical list on
 // /track form. Label/Value follow formLabel (translated name / lowercased
 // name). Same 10/25/dedup contract as PrependRecentCostumes.
-func PrependRecentForms(base []*discordgo.ApplicationCommandOptionChoice, deps *bot.BotDeps, formIDs []int, userLang string) []*discordgo.ApplicationCommandOptionChoice {
+func PrependRecentForms(base []Choice, deps *bot.BotDeps, formIDs []int, userLang string) []Choice {
 	if deps == nil || len(formIDs) == 0 || deps.Translations == nil {
 		return base
 	}
-	out := make([]*discordgo.ApplicationCommandOptionChoice, 0, 25)
+	out := make([]Choice, 0, 25)
 	seen := map[string]bool{}
 	add := func(name, value string) bool {
 		if seen[value] {
 			return false
 		}
 		seen[value] = true
-		out = append(out, &discordgo.ApplicationCommandOptionChoice{Name: name, Value: value})
+		out = append(out, Choice{Label: name, Value: value})
 		return len(out) >= 25
 	}
 	enTr := deps.Translations.For("en")
@@ -258,8 +252,7 @@ func PrependRecentForms(base []*discordgo.ApplicationCommandOptionChoice, deps *
 		}
 	}
 	for _, c := range base {
-		v, _ := c.Value.(string)
-		if add(c.Name, v) {
+		if add(c.Label, c.Value) {
 			return out
 		}
 	}

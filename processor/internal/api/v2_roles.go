@@ -12,7 +12,7 @@ import (
 )
 
 // v2_roles.go is the strict /api/v2 roles surface. Each op mirrors the exact
-// discordgo logic, validation, and error handling of the frozen v1 handlers in
+// Discord logic, validation, and error handling of the frozen v1 handlers in
 // roles.go — reusing RoleDeps + the discordroles helpers. The differences are
 // strict typed huma inputs, problem+json errors, and REST-clean paths:
 //   - POST   /v2/humans/{id}/roles/{roleId}   (v1: roles/add/{roleId})

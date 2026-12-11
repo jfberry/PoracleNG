@@ -4,20 +4,11 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
-// subopt builds a sub-command option for the slash-mapper tests.
-func subopt(name string, children ...*discordgo.ApplicationCommandInteractionDataOption) *discordgo.ApplicationCommandInteractionDataOption {
-	return &discordgo.ApplicationCommandInteractionDataOption{
-		Name:    name,
-		Type:    discordgo.ApplicationCommandOptionSubCommand,
-		Options: children,
-	}
-}
-
 func TestUntrackMapperNoSubcommand(t *testing.T) {
-	_, err := Untrack(nil)
+	_, err := Untrack(slashopt.Invocation{})
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -29,9 +20,9 @@ func TestUntrackMapperNoSubcommand(t *testing.T) {
 
 func TestUntrackMapperMissingTracking(t *testing.T) {
 	// Sub-command "raid" with no tracking option → no UID, error.
-	_, err := Untrack([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Untrack(opts{
 		subopt("raid"),
-	})
+	}.inv())
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -43,9 +34,9 @@ func TestUntrackMapperMissingTracking(t *testing.T) {
 
 func TestUntrackMapperEmptyTracking(t *testing.T) {
 	// Sub-command "pokemon" with empty tracking string → still missing UID.
-	_, err := Untrack([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Untrack(opts{
 		subopt("pokemon", sopt("tracking", "")),
-	})
+	}.inv())
 	if _, ok := err.(*MapperError); !ok {
 		t.Fatalf("expected MapperError, got %v", err)
 	}
@@ -54,9 +45,9 @@ func TestUntrackMapperEmptyTracking(t *testing.T) {
 // /untrack pokemon → cmd.untrack accepts a bare "id:N" and routes through
 // ParamRemoveUID to removeByUIDs(); no "remove" keyword is required.
 func TestUntrackMapperEmitsIDTokenForPokemon(t *testing.T) {
-	tokens, err := Untrack([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Untrack(opts{
 		subopt("pokemon", sopt("tracking", "45")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,9 +61,9 @@ func TestUntrackMapperEmitsIDTokenForPokemon(t *testing.T) {
 // just a filter and silently no-ops, leaving the rule in place.
 func TestUntrackMapperEmitsRemoveAndIDForNonPokemon(t *testing.T) {
 	for _, sub := range []string{"raid", "egg", "quest", "invasion", "lure", "nest", "gym", "fort", "maxbattle"} {
-		tokens, err := Untrack([]*discordgo.ApplicationCommandInteractionDataOption{
+		tokens, err := Untrack(opts{
 			subopt(sub, sopt("tracking", "123")),
-		})
+		}.inv())
 		if err != nil {
 			t.Fatalf("%s: %v", sub, err)
 		}
@@ -86,9 +77,9 @@ func TestUntrackMapperEmitsRemoveAndIDForNonPokemon(t *testing.T) {
 // /untrack pokemon tracking:everything → ["everything"] — the bare
 // !untrack everything path that clears every pokemon rule.
 func TestUntrackMapperPokemonRemoveAll(t *testing.T) {
-	tokens, err := Untrack([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Untrack(opts{
 		subopt("pokemon", sopt("tracking", "everything")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,9 +93,9 @@ func TestUntrackMapperPokemonRemoveAll(t *testing.T) {
 // HasKeyword("arg.everything") branch handles.
 func TestUntrackMapperNonPokemonRemoveAll(t *testing.T) {
 	for _, sub := range []string{"raid", "egg", "quest", "invasion", "lure", "nest", "gym", "fort", "maxbattle"} {
-		tokens, err := Untrack([]*discordgo.ApplicationCommandInteractionDataOption{
+		tokens, err := Untrack(opts{
 			subopt(sub, sopt("tracking", "everything")),
-		})
+		}.inv())
 		if err != nil {
 			t.Fatalf("%s: %v", sub, err)
 		}

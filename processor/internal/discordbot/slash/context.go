@@ -3,9 +3,10 @@ package slash
 import (
 	"slices"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/disgoutil"
 	"github.com/pokemon/poracleng/processor/internal/store"
 )
 
@@ -14,14 +15,57 @@ import (
 // expand as additional translations land. Unmapped locales fall through to
 // [general] locale.
 //
-// The map intentionally uses the typed discordgo.Locale constants (not the
+// The map intentionally uses the typed discord.Locale constants (not the
 // raw string values like "de" or "fr") so a compile error catches any rename
 // in the upstream library.
-var discordLocaleToPoracle = map[discordgo.Locale]string{
-	discordgo.German:    "de",
-	discordgo.French:    "fr",
-	discordgo.SpanishES: "es",
-	discordgo.Italian:   "it",
+var discordLocaleToPoracle = map[discord.Locale]string{
+	discord.LocaleGerman:    "de",
+	discord.LocaleFrench:    "fr",
+	discord.LocaleSpanishES: "es",
+	discord.LocaleItalian:   "it",
+}
+
+// caller is who invoked an interaction and where, with Poracle's string IDs.
+type caller struct {
+	ChannelID string
+	GuildID   string // "" for a DM
+	UserID    string
+	UserName  string
+	Locale    discord.Locale
+	// Member is true for a guild interaction, which carries the member's
+	// roles; MemberRoles is then the role list Discord sent.
+	Member      bool
+	MemberRoles []string
+}
+
+// callerFrom reads the caller out of a disgo interaction. Missing parts
+// (no channel, no user) come out empty.
+func callerFrom(i discord.Interaction) caller {
+	var c caller
+	if i == nil {
+		return c
+	}
+	if ch := i.Channel(); ch.MessageChannel != nil {
+		c.ChannelID = disgoutil.IDOrEmpty(ch.ID())
+	}
+	if g := i.GuildID(); g != nil {
+		c.GuildID = disgoutil.IDOrEmpty(*g)
+	}
+	c.Locale = i.Locale()
+	if m := i.Member(); m != nil {
+		c.Member = true
+		c.UserID = disgoutil.IDOrEmpty(m.User.ID)
+		c.UserName = m.User.Username
+		c.MemberRoles = make([]string, 0, len(m.RoleIDs))
+		for _, r := range m.RoleIDs {
+			c.MemberRoles = append(c.MemberRoles, disgoutil.IDOrEmpty(r))
+		}
+		return c
+	}
+	u := disgoutil.InteractionUser(i)
+	c.UserID = disgoutil.IDOrEmpty(u.ID)
+	c.UserName = u.Username
+	return c
 }
 
 // buildContext assembles a CommandContext for a slash dispatch.
@@ -33,11 +77,11 @@ var discordLocaleToPoracle = map[discordgo.Locale]string{
 //
 // Returns (ctx, nil) on success. The error return path is reserved for future
 // per-command guild/channel validation (BuildTarget-style overrides).
-func (d *Dispatcher) buildContext(ic *discordgo.InteractionCreate, cmdKey string) (*bot.CommandContext, error) {
+func (d *Dispatcher) buildContext(c caller, cmdKey string) (*bot.CommandContext, error) {
 	_ = cmdKey // reserved — later phases may use this for per-command overrides
 
-	userID := interactionUserID(ic)
-	userName := interactionUserName(ic)
+	userID := c.UserID
+	userName := c.UserName
 
 	// Load the full human record if available. nil result means unregistered,
 	// which is allowed at this stage — the dispatcher's registration check
@@ -54,7 +98,7 @@ func (d *Dispatcher) buildContext(ic *discordgo.InteractionCreate, cmdKey string
 	if human != nil {
 		humanLang = human.Language
 	}
-	lang := d.resolveLanguage(ic, humanLang)
+	lang := d.resolveLanguage(c, humanLang)
 
 	// Wire injected deps from BotDeps via the shared constructor so the
 	// dispatcher and the text bot stay in lockstep — a new BotDeps field
@@ -68,16 +112,16 @@ func (d *Dispatcher) buildContext(ic *discordgo.InteractionCreate, cmdKey string
 	ctx.UserID = userID
 	ctx.UserName = userName
 	ctx.Platform = "discord"
-	ctx.ChannelID = ic.ChannelID
-	ctx.GuildID = ic.GuildID
-	ctx.IsDM = ic.GuildID == ""
+	ctx.ChannelID = c.ChannelID
+	ctx.GuildID = c.GuildID
+	ctx.IsDM = c.GuildID == ""
 	ctx.IsSlash = true
 	ctx.Language = lang
 	ctx.IsAdmin = d.isAdmin(userID)
 	// Populate the user's role list once per dispatch so per-command
 	// feature checks (track's pvp, gym's specificgym) don't have to
 	// re-fetch. Same DM-union semantics as the text bot's fetchRoles.
-	ctx.UserRoles = d.lookupRoles(ic, userID)
+	ctx.UserRoles = d.lookupRoles(c, userID)
 	ctx.TargetID = userID
 	ctx.TargetName = userName
 	ctx.TargetType = bot.TypeDiscordUser
@@ -118,14 +162,12 @@ func (d *Dispatcher) buildContext(ic *discordgo.InteractionCreate, cmdKey string
 // Discord client locale → [general] locale → "en". Pass the human's Language
 // field directly (empty string when the user has no preference) so the helper
 // stays decoupled from the store's Human / HumanLite types.
-func (d *Dispatcher) resolveLanguage(ic *discordgo.InteractionCreate, humanLang string) string {
+func (d *Dispatcher) resolveLanguage(c caller, humanLang string) string {
 	if humanLang != "" {
 		return humanLang
 	}
-	if ic != nil && ic.Interaction != nil {
-		if mapped, ok := discordLocaleToPoracle[ic.Locale]; ok {
-			return mapped
-		}
+	if mapped, ok := discordLocaleToPoracle[c.Locale]; ok {
+		return mapped
 	}
 	if d.cfgRoot != nil && d.cfgRoot.General.Locale != "" {
 		return d.cfgRoot.General.Locale
@@ -141,33 +183,4 @@ func (d *Dispatcher) isAdmin(userID string) bool {
 		return false
 	}
 	return slices.Contains(d.cfgRoot.Discord.Admins, userID)
-}
-
-// interactionUserID extracts the invoking user's typed ID. Guild interactions
-// populate Member.User; DM interactions populate User directly.
-func interactionUserID(ic *discordgo.InteractionCreate) string {
-	if ic == nil || ic.Interaction == nil {
-		return ""
-	}
-	if ic.Member != nil && ic.Member.User != nil {
-		return ic.Member.User.ID
-	}
-	if ic.User != nil {
-		return ic.User.ID
-	}
-	return ""
-}
-
-// interactionUserName extracts the invoking user's username.
-func interactionUserName(ic *discordgo.InteractionCreate) string {
-	if ic == nil || ic.Interaction == nil {
-		return ""
-	}
-	if ic.Member != nil && ic.Member.User != nil {
-		return ic.Member.User.Username
-	}
-	if ic.User != nil {
-		return ic.User.Username
-	}
-	return ""
 }

@@ -4,11 +4,11 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 func TestMaxbattleMapperMissingPokemon(t *testing.T) {
-	_, err := Maxbattle(nil)
+	_, err := Maxbattle(slashopt.Invocation{})
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -19,19 +19,19 @@ func TestMaxbattleMapperMissingPokemon(t *testing.T) {
 }
 
 func TestMaxbattleMapperPokemonLowercased(t *testing.T) {
-	tokens, _ := Maxbattle([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Maxbattle(opts{
 		sopt("pokemon", "Charizard"),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"charizard"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
 }
 
 func TestMaxbattleMapperLevel(t *testing.T) {
-	tokens, _ := Maxbattle([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Maxbattle(opts{
 		sopt("pokemon", "charizard"),
 		iopt("level", 6),
-	})
+	}.inv())
 	want := []string{"charizard", "level6"}
 	if !reflect.DeepEqual(tokens, want) {
 		t.Errorf("tokens=%v want %v", tokens, want)
@@ -39,20 +39,20 @@ func TestMaxbattleMapperLevel(t *testing.T) {
 }
 
 func TestMaxbattleMapperLevelZeroOmitted(t *testing.T) {
-	tokens, _ := Maxbattle([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Maxbattle(opts{
 		sopt("pokemon", "charizard"),
 		iopt("level", 0),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"charizard"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
 }
 
 func TestMaxbattleMapperGmax(t *testing.T) {
-	tokens, _ := Maxbattle([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Maxbattle(opts{
 		sopt("pokemon", "charizard"),
 		bopt("gmax", true),
-	})
+	}.inv())
 	want := []string{"charizard", "gmax"}
 	if !reflect.DeepEqual(tokens, want) {
 		t.Errorf("tokens=%v want %v", tokens, want)
@@ -60,24 +60,24 @@ func TestMaxbattleMapperGmax(t *testing.T) {
 }
 
 func TestMaxbattleMapperGmaxFalseOmitted(t *testing.T) {
-	tokens, _ := Maxbattle([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Maxbattle(opts{
 		sopt("pokemon", "charizard"),
 		bopt("gmax", false),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"charizard"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
 }
 
 func TestMaxbattleMapperAllOptions(t *testing.T) {
-	tokens, err := Maxbattle([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Maxbattle(opts{
 		sopt("pokemon", "charizard"),
 		iopt("level", 5),
 		bopt("gmax", true),
 		iopt("distance", 1000),
 		bopt("clean", true),
 		sopt("template", "fancy"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,11 +88,11 @@ func TestMaxbattleMapperAllOptions(t *testing.T) {
 }
 
 func TestMaxbattleMapperLocationAreas(t *testing.T) {
-	tokens, err := Maxbattle([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Maxbattle(opts{
 		sopt("pokemon", "charizard"),
 		sopt("location", "Gym"),
 		sopt("areas", "eastpark"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}

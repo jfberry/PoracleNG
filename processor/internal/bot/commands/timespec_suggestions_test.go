@@ -24,7 +24,7 @@ func TestTimeSpecSuggestionsAllParse(t *testing.T) {
 	}
 	for _, focused := range focusedInputs {
 		for _, choice := range autocomplete.TimeSpec(focused, nil) {
-			spec, _ := choice.Value.(string)
+			spec := choice.Value
 			if spec == focused {
 				continue // the echo of raw user input is not ours to validate
 			}

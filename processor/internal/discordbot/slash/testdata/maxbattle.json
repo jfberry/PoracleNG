@@ -1,4 +1,5 @@
 {
+  "type": 1,
   "name": "maxbattle",
   "description": "Track a max (Dynamax) battle",
   "options": [
@@ -6,20 +7,13 @@
       "type": 3,
       "name": "pokemon",
       "description": "Max battle pokemon",
-      "channel_types": null,
       "required": true,
-      "options": null,
-      "autocomplete": true,
-      "choices": null
+      "autocomplete": true
     },
     {
       "type": 4,
       "name": "level",
       "description": "Battle level (1..6)",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
       "choices": [
         {
           "name": "Level 1",
@@ -50,31 +44,17 @@
     {
       "type": 5,
       "name": "gmax",
-      "description": "Gigantamax only",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
-      "choices": null
+      "description": "Gigantamax only"
     },
     {
       "type": 4,
       "name": "distance",
-      "description": "Alert radius in metres",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
-      "choices": null
+      "description": "Alert radius in metres"
     },
     {
       "type": 3,
       "name": "clean",
       "description": "Auto-delete the alert when the battle ends",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
       "choices": [
         {
           "name": "Yes",
@@ -86,31 +66,19 @@
       "type": 3,
       "name": "template",
       "description": "DTS template name",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": true,
-      "choices": null
+      "autocomplete": true
     },
     {
       "type": 3,
       "name": "location",
       "description": "Use a saved location instead of your default (requires distance:)",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": true,
-      "choices": null
+      "autocomplete": true
     },
     {
       "type": 3,
       "name": "areas",
       "description": "Restrict to specific areas (comma-separated)",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": true,
-      "choices": null
+      "autocomplete": true
     }
   ]
 }

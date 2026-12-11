@@ -4,14 +4,16 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
-	"github.com/bwmarrin/discordgo"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/pokemon/poracleng/processor/internal/config"
 	"github.com/pokemon/poracleng/processor/internal/db"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/disgoutil"
+	"github.com/pokemon/poracleng/processor/internal/discordroles"
 	"github.com/pokemon/poracleng/processor/internal/geofence"
 )
 
@@ -348,7 +350,7 @@ func accumulateApplyCounters(res *SyncOneRuleResult, ar applyAutocreateResult) {
 // same rule. Fences in the toReuse set are applied with ResetOnReuse=false
 // so admin-tweaked tracking survives scheduled re-syncs. Setting opts.Reset
 // flips that for explicit "reset" triggers.
-func (b *Bot) SyncOneRule(s *discordgo.Session, rule config.AutocreateRule, opts SyncRuleOptions) SyncOneRuleResult {
+func (b *Bot) SyncOneRule(rule config.AutocreateRule, opts SyncRuleOptions) SyncOneRuleResult {
 	res := SyncOneRuleResult{Rule: rule.Name, Status: SyncStatusOK, DryRun: opts.DryRun}
 
 	// Serialize concurrent runs of the same rule. TryLock returns false
@@ -436,8 +438,8 @@ func (b *Bot) SyncOneRule(s *discordgo.Session, rule config.AutocreateRule, opts
 	// Build the actor from the bot's own identity. The bulk runner has no
 	// originating MessageCreate; commands run as the bot user.
 	actor := &autocreateActor{
-		UserID:    s.State.User.ID,
-		UserName:  s.State.User.Username,
+		UserID:    b.botUserID(),
+		UserName:  b.botUserName(),
 		ChannelID: "",
 	}
 
@@ -458,7 +460,7 @@ func (b *Bot) SyncOneRule(s *discordgo.Session, rule config.AutocreateRule, opts
 			RemoveTemplateOrphans: rule.RemoveMissing && opts.Removals,
 			DryRun:                opts.DryRun,
 		}
-		result := b.applyAutocreate(s, actor, snap, tmpl, c.args, c.rawArgs, rule.Guild, rep, applyOpts)
+		result := b.applyAutocreate(actor, snap, tmpl, c.args, c.rawArgs, rule.Guild, rep, applyOpts)
 		accumulateApplyCounters(&res, result)
 		for _, msg := range rep.infos {
 			log.Infof("autocreate sync %q [%s]: %s", rule.Name, c.fence.Name, msg)
@@ -561,7 +563,7 @@ func (b *Bot) SyncOneRule(s *discordgo.Session, rule config.AutocreateRule, opts
 			}
 		}
 
-		result := b.applyAutocreate(s, actor, snap, tmpl, c.args, c.rawArgs, rule.Guild, rep, applyOpts)
+		result := b.applyAutocreate(actor, snap, tmpl, c.args, c.rawArgs, rule.Guild, rep, applyOpts)
 		accumulateApplyCounters(&res, result)
 		for _, msg := range rep.infos {
 			log.Infof("autocreate sync %q [%s]: %s", rule.Name, c.fence.Name, msg)
@@ -586,7 +588,7 @@ func (b *Bot) SyncOneRule(s *discordgo.Session, rule config.AutocreateRule, opts
 				if opts.DryRun {
 					log.Infof("autocreate sync %q [%s]: [dry-run] would remove template-orphan channel %q (%s)", rule.Name, c.fence.Name, cachedName, cachedID)
 				} else {
-					if errs := b.cascadeChannelDelete(b.session, cachedID, true); len(errs) > 0 {
+					if errs := b.cascadeChannelDelete(cachedID, true); len(errs) > 0 {
 						res.Errors = append(res.Errors, errs...)
 					}
 					log.Infof("autocreate sync %q [%s]: removed template-orphan channel %q (%s)", rule.Name, c.fence.Name, cachedName, cachedID)
@@ -635,9 +637,10 @@ func (b *Bot) SyncOneRule(s *discordgo.Session, rule config.AutocreateRule, opts
 		if !allowed {
 			res.Status = SyncStatusSafetyBlocked
 			res.Note = note
+			log.Warnf("autocreate sync %q: %s", rule.Name, note)
 		} else {
 			for _, name := range classified.orphans {
-				res.Removed = append(res.Removed, b.removeOrphanFence(&ruleState, name, opts))
+				res.Removed = append(res.Removed, b.removeOrphanFence(rule.Name, &ruleState, name, opts))
 			}
 		}
 	} else if len(classified.orphans) > 0 {
@@ -646,6 +649,7 @@ func (b *Bot) SyncOneRule(s *discordgo.Session, rule config.AutocreateRule, opts
 			if !opts.Removals {
 				reason = "trigger did not request removals"
 			}
+			log.Infof("autocreate sync %q: fence %q is no longer in the geofence list — not removed (%s)", rule.Name, name, reason)
 			res.Removed = append(res.Removed, syncFenceLog{Fence: name, Reason: reason})
 		}
 	}
@@ -656,7 +660,7 @@ func (b *Bot) SyncOneRule(s *discordgo.Session, rule config.AutocreateRule, opts
 	// path in the toReuse loop. Same gate as the rest:
 	// rule.RemoveMissing && opts.Removals, AND not safety-blocked.
 	if rule.RemoveMissing && opts.Removals && res.Status != SyncStatusSafetyBlocked {
-		res.Removed = append(res.Removed, b.removeEmptyManagedCategories(&ruleState, opts)...)
+		res.Removed = append(res.Removed, b.removeEmptyManagedCategories(rule.Name, &ruleState, opts)...)
 	}
 
 	// Persist updated cache (skip on dry run).
@@ -690,7 +694,7 @@ type guildSnapshot struct {
 	// channels indexes every channel/category/voice channel by its ID.
 	// Used for O(1) metadata lookup on the reuse path — saves a Channel(id)
 	// call per reused channel.
-	channels map[string]*discordgo.Channel
+	channels map[string]*discordroles.Channel
 
 	// categoriesByLowerName maps a lowercased category name to its ID.
 	// Mirrors the previous findCategoryByName behaviour (Discord category
@@ -706,7 +710,7 @@ type guildSnapshot struct {
 	threads map[string]bool
 
 	// rolesByLowerName maps a lowercased role name to its ID. Built from
-	// a single s.GuildRoles(guildID) call at sync start so per-fence
+	// a single GetRoles(guildID) call at sync start so per-fence
 	// permission-overwrite computation doesn't fan out into 2N more
 	// Discord round-trips.
 	rolesByLowerName map[string]string
@@ -728,20 +732,32 @@ type guildSnapshot struct {
 // "not found" without nil-deref.
 func (b *Bot) buildGuildSnapshot(guildID string) *guildSnapshot {
 	out := &guildSnapshot{
-		channels:                  map[string]*discordgo.Channel{},
+		channels:                  map[string]*discordroles.Channel{},
 		categoriesByLowerName:     map[string]string{},
 		channelsByParentLowerName: map[string]map[string]string{},
 		threads:                   map[string]bool{},
 		rolesByLowerName:          map[string]string{},
 	}
-	chans, err := b.session.GuildChannels(guildID)
+	// A guild ID that is not a snowflake names no guild: the snapshot
+	// stays incomplete, as on a failed listing.
+	ids, err := parseIDs(guildID)
 	if err != nil {
 		log.Warnf("autocreate sync: GuildChannels(%s): %v", guildID, err)
 		return out
 	}
-	for _, c := range chans {
+	gid := ids[0]
+	chans, err := b.rest.GetGuildChannels(gid)
+	if err != nil {
+		log.Warnf("autocreate sync: GuildChannels(%s): %v", guildID, err)
+		return out
+	}
+	for _, gc := range chans {
+		if gc == nil {
+			continue
+		}
+		c := toChannel(gc)
 		out.channels[c.ID] = c
-		if c.Type == discordgo.ChannelTypeGuildCategory {
+		if c.Type == discordroles.ChannelCategory {
 			out.categoriesByLowerName[strings.ToLower(c.Name)] = c.ID
 			continue
 		}
@@ -755,21 +771,23 @@ func (b *Bot) buildGuildSnapshot(guildID string) *guildSnapshot {
 		// Discord actually stores (e.g. "canterbury_wincheap").
 		byName[normalizeDiscordChannelName(c.Name)] = c.ID
 	}
-	threads, err := b.session.GuildThreadsActive(guildID)
+	threads, err := b.rest.GetActiveGuildThreads(gid)
 	if err != nil {
 		log.Warnf("autocreate sync: GuildThreadsActive(%s): %v", guildID, err)
 		return out
 	}
-	for _, t := range threads.Threads {
-		out.threads[t.ID] = true
+	if threads != nil {
+		for _, t := range threads.Threads {
+			out.threads[disgoutil.IDString(t.ID())] = true
+		}
 	}
-	roles, err := b.session.GuildRoles(guildID)
+	roles, err := b.rest.GetRoles(gid)
 	if err != nil {
 		log.Warnf("autocreate sync: GuildRoles(%s): %v", guildID, err)
 		return out
 	}
 	for _, r := range roles {
-		out.rolesByLowerName[strings.ToLower(r.Name)] = r.ID
+		out.rolesByLowerName[strings.ToLower(r.Name)] = disgoutil.IDString(r.ID)
 	}
 	out.complete = true
 	return out
@@ -852,7 +870,7 @@ func (s *guildSnapshot) addCategory(id, name string) {
 	if s == nil {
 		return
 	}
-	s.channels[id] = &discordgo.Channel{ID: id, Name: name, Type: discordgo.ChannelTypeGuildCategory}
+	s.channels[id] = &discordroles.Channel{ID: id, Name: name, Type: discordroles.ChannelCategory}
 	s.categoriesByLowerName[strings.ToLower(name)] = id
 }
 
@@ -863,7 +881,7 @@ func (s *guildSnapshot) addChannel(id, parentID, name string) {
 	if s == nil {
 		return
 	}
-	s.channels[id] = &discordgo.Channel{ID: id, Name: name, ParentID: parentID, Type: discordgo.ChannelTypeGuildText}
+	s.channels[id] = &discordroles.Channel{ID: id, Name: name, ParentID: parentID, Type: discordroles.ChannelText}
 	byName, ok := s.channelsByParentLowerName[parentID]
 	if !ok {
 		byName = map[string]string{}
@@ -988,7 +1006,7 @@ func applyRemovalSafety(cacheSize, orphanCount, maxPercent int, opts SyncRuleOpt
 // removeOrphanFence deletes all Poracle humans + Discord artefacts for one
 // orphaned fence and drops the fence from the rule's cache. Returns a
 // syncFenceLog describing what was done (or what would be done in dry-run).
-func (b *Bot) removeOrphanFence(state *autocreateRuleState, fenceName string, opts SyncRuleOptions) syncFenceLog {
+func (b *Bot) removeOrphanFence(ruleName string, state *autocreateRuleState, fenceName string, opts SyncRuleOptions) syncFenceLog {
 	entry := syncFenceLog{Fence: fenceName}
 
 	fs, ok := state.Fences[fenceName]
@@ -1016,10 +1034,18 @@ func (b *Bot) removeOrphanFence(state *autocreateRuleState, fenceName string, op
 	// reason so the operator knows the cascade had nothing to act on.
 	if fs.ChannelID == "" && len(fs.ThreadIDs) == 0 {
 		entry.Reason = "no live channel/thread IDs in cache (pruned by reconcile) — Discord side already gone, or bot lacks visibility"
-		if !opts.DryRun {
+		if opts.DryRun {
+			log.Infof("autocreate sync %q: [dry-run] would drop fence %q from cache: %s", ruleName, fenceName, entry.Reason)
+		} else {
 			delete(state.Fences, fenceName)
+			log.Infof("autocreate sync %q: dropped fence %q from cache: %s", ruleName, fenceName, entry.Reason)
 		}
 		return entry
+	}
+
+	if opts.DryRun {
+		log.Infof("autocreate sync %q: [dry-run] would remove fence %q (channel %s, %d thread(s))",
+			ruleName, fenceName, fs.ChannelID, len(entry.Threads))
 	}
 
 	if !opts.DryRun {
@@ -1052,7 +1078,7 @@ func (b *Bot) removeOrphanFence(state *autocreateRuleState, fenceName string, op
 		}
 		var allErrs []error
 		for chID := range toDelete {
-			if errs := b.cascadeChannelDelete(b.session, chID, true); len(errs) > 0 {
+			if errs := b.cascadeChannelDelete(chID, true); len(errs) > 0 {
 				allErrs = append(allErrs, errs...)
 			}
 		}
@@ -1062,6 +1088,15 @@ func (b *Bot) removeOrphanFence(state *autocreateRuleState, fenceName string, op
 				msgs = append(msgs, e.Error())
 			}
 			entry.Reason = "cascade had errors: " + strings.Join(msgs, "; ")
+		}
+
+		chIDs := slices.Sorted(maps.Keys(toDelete))
+		if len(allErrs) > 0 {
+			log.Warnf("autocreate sync %q: removed fence %q with errors (channels %s, %d thread(s)): %s",
+				ruleName, fenceName, strings.Join(chIDs, ", "), len(entry.Threads), entry.Reason)
+		} else {
+			log.Infof("autocreate sync %q: removed fence %q (channels %s, %d thread(s)) and its Poracle registrations",
+				ruleName, fenceName, strings.Join(chIDs, ", "), len(entry.Threads))
 		}
 
 		delete(state.Fences, fenceName)
@@ -1074,7 +1109,7 @@ func (b *Bot) removeOrphanFence(state *autocreateRuleState, fenceName string, op
 // has a live fence pointing at it. Returns one syncFenceLog per category
 // removed (using the category name as the Fence field and the category ID
 // as the Channel field for operator visibility). Skipped on dry-run.
-func (b *Bot) removeEmptyManagedCategories(state *autocreateRuleState, opts SyncRuleOptions) []syncFenceLog {
+func (b *Bot) removeEmptyManagedCategories(ruleName string, state *autocreateRuleState, opts SyncRuleOptions) []syncFenceLog {
 	if opts.DryRun || len(state.Categories) == 0 {
 		return nil
 	}
@@ -1095,8 +1130,10 @@ func (b *Bot) removeEmptyManagedCategories(state *autocreateRuleState, opts Sync
 			continue
 		}
 		// Category has no surviving fences — delete it.
-		if _, err := b.session.ChannelDelete(cat.ID); err != nil {
-			log.Warnf("autocreate sync: delete empty category %s (%s): %v", cat.Name, cat.ID, err)
+		if err := b.deleteChannel(cat.ID); err != nil {
+			log.Warnf("autocreate sync %q: delete empty category %s (%s): %v", ruleName, cat.Name, cat.ID, err)
+		} else {
+			log.Infof("autocreate sync %q: removed empty category %q (%s)", ruleName, cat.Name, cat.ID)
 		}
 		logs = append(logs, syncFenceLog{Fence: cat.Name, Channel: cat.ID, Reason: "empty category removed"})
 	}

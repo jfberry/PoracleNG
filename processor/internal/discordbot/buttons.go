@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/pokemon/poracleng/processor/internal/buttonactions"
@@ -73,16 +72,15 @@ func (c *clickCooldownMap) allow(userID, messageID, buttonID string) bool {
 //
 // Flow:
 //  1. Parse custom_id → actionID.
-//  2. Load Snapshot via (target = bot user, messageID = ic.Message.ID).
+//  2. Load Snapshot via (target = bot user, messageID = the clicked message ID).
 //     Falls back to other target shapes when not found (DMs vs channels).
 //  3. Resolve the button def from currently-loaded DTS using snapshot's
 //     TemplateType/Platform/Language/TemplateSelected.
 //  4. Apply applies_to / visible_to / cooldown checks.
 //  5. Dispatch via the action registry or render the response template.
 //  6. Respond ephemeral.
-func (b *Bot) handleButtonClick(s *discordgo.Session, ic *discordgo.InteractionCreate) bool {
-	data := ic.MessageComponentData()
-	actionID, ok := dts.SplitCustomID(data.CustomID)
+func (b *Bot) handleButtonClick(c *componentClick) bool {
+	actionID, ok := dts.SplitCustomID(c.customID)
 	if !ok {
 		return false
 	}
@@ -94,30 +92,30 @@ func (b *Bot) handleButtonClick(s *discordgo.Session, ic *discordgo.InteractionC
 
 	if b.SnapshotStore == nil {
 		metrics.ButtonClicksTotal.WithLabelValues("unknown", "unknown", actionID, "expired").Inc()
-		respondEphemeral(s, ic, defaultTr.T("msg.button.expired"))
+		respondEphemeral(c, defaultTr.T("msg.button.expired"))
 		return true
 	}
-	if ic.Message == nil || ic.Message.ID == "" {
+	if c.messageID == "" {
 		metrics.ButtonClicksTotal.WithLabelValues("unknown", "unknown", actionID, "expired").Inc()
-		respondEphemeral(s, ic, defaultTr.T("msg.button.expired"))
+		respondEphemeral(c, defaultTr.T("msg.button.expired"))
 		return true
 	}
 
-	clicker := clickerUserID(ic)
+	clicker := c.userID
 	if clicker == "" {
-		respondEphemeral(s, ic, defaultTr.T("msg.button.unidentified"))
+		respondEphemeral(c, defaultTr.T("msg.button.unidentified"))
 		return true
 	}
 
-	snap, err := lookupSnapshotForClick(b.SnapshotStore, ic)
+	snap, err := lookupSnapshotForClick(b.SnapshotStore, c)
 	if err != nil {
 		// Visible log so the operator can compare against the snapshot
 		// store contents. Lists every key we tried so a key-mismatch
 		// stands out ("we looked up X, store has Y").
 		log.Warnf("discord button: snapshot lookup failed for msg=%s clicker=%s channel=%s tried=%v: %v",
-			ic.Message.ID, clicker, ic.ChannelID, lookupKeysFor(ic), err)
+			c.messageID, clicker, c.channelID, lookupKeysFor(c), err)
 		metrics.ButtonClicksTotal.WithLabelValues("unknown", "unknown", actionID, "expired").Inc()
-		respondEphemeral(s, ic, defaultTr.T("msg.button.expired"))
+		respondEphemeral(c, defaultTr.T("msg.button.expired"))
 		return true
 	}
 
@@ -129,31 +127,31 @@ func (b *Bot) handleButtonClick(s *discordgo.Session, ic *discordgo.InteractionC
 		log.Warnf("discord button: no button %q found in DTS for type=%q platform=%q id=%q lang=%q (requested=%q)",
 			actionID, snap.TemplateType, snap.Platform, snap.TemplateSelected, snap.Language, snap.TemplateRequested)
 		metrics.ButtonClicksTotal.WithLabelValues(tt, tid, actionID, "unavailable").Inc()
-		respondEphemeral(s, ic, tr.T("msg.button.unavailable"))
+		respondEphemeral(c, tr.T("msg.button.unavailable"))
 		return true
 	}
 
 	if !def.AppliesToTarget(snap.TargetType) {
 		metrics.ButtonClicksTotal.WithLabelValues(tt, tid, actionID, "wrong_target").Inc()
-		respondEphemeral(s, ic, tr.T("msg.button.wrong_target"))
+		respondEphemeral(c, tr.T("msg.button.wrong_target"))
 		return true
 	}
 
-	if !b.checkVisibility(def, snap, clicker, ic) {
+	if !b.checkVisibility(def, snap, clicker) {
 		metrics.ButtonClicksTotal.WithLabelValues(tt, tid, actionID, "unauthorized").Inc()
-		respondEphemeral(s, ic, tr.T("msg.button.unauthorized"))
+		respondEphemeral(c, tr.T("msg.button.unauthorized"))
 		return true
 	}
 
-	if !b.clickCooldown.allow(clicker, ic.Message.ID, def.ID) {
+	if !b.clickCooldown.allow(clicker, c.messageID, def.ID) {
 		metrics.ButtonClicksTotal.WithLabelValues(tt, tid, actionID, "cooldown").Inc()
-		respondEphemeral(s, ic, tr.T("msg.button.cooldown"))
+		respondEphemeral(c, tr.T("msg.button.cooldown"))
 		return true
 	}
 
-	resp := b.dispatchClick(ic, snap, def, clicker, tr)
+	resp := b.dispatchClick(snap, def, clicker, tr)
 	metrics.ButtonClicksTotal.WithLabelValues(tt, tid, actionID, "ok").Inc()
-	respondEphemeral(s, ic, resp)
+	respondEphemeral(c, resp)
 	return true
 }
 
@@ -203,7 +201,7 @@ func (b *Bot) resolveButton(snap *snapshots.Snapshot, actionID string) (buttons.
 // dispatchClick decides between an action-handler dispatch and an
 // ephemeral response render based on the button's DispatchMode. Returns
 // the user-facing ephemeral text.
-func (b *Bot) dispatchClick(ic *discordgo.InteractionCreate, snap *snapshots.Snapshot, def buttons.Def, clicker string, tr *i18n.Translator) string {
+func (b *Bot) dispatchClick(snap *snapshots.Snapshot, def buttons.Def, clicker string, tr *i18n.Translator) string {
 	switch def.DispatchMode() {
 	case buttons.ModeAction:
 		if b.ButtonActions == nil {
@@ -275,7 +273,7 @@ func (b *Bot) dispatchClick(ic *discordgo.InteractionCreate, snap *snapshots.Sna
 //     is also hidden at render time (see components.go) so this gate
 //     only fires for channel clicks by non-admins.
 //   - VisibleRegistered: clicker exists in the humans table.
-func (b *Bot) checkVisibility(def buttons.Def, _ *snapshots.Snapshot, clicker string, _ *discordgo.InteractionCreate) bool {
+func (b *Bot) checkVisibility(def buttons.Def, _ *snapshots.Snapshot, clicker string) bool {
 	switch def.EffectiveVisibility() {
 	case buttons.VisibleAnyone:
 		return true
@@ -321,25 +319,25 @@ func (b *Bot) isRegisteredClicker(clicker string) bool {
 // so we try both shapes:
 //
 //  1. <clicker_user_id>      (DM: snapshot was keyed by the recipient's user id)
-//  2. <ic.ChannelID>         (channel / thread: snapshot was keyed by channel id)
+//  2. <c.channelID>         (channel / thread: snapshot was keyed by channel id)
 //
 // Webhook deliveries aren't covered — Discord clicks don't come back to
 // webhooks anyway. Returns ErrNotFound when both shapes miss.
-func lookupSnapshotForClick(store snapshots.Store, ic *discordgo.InteractionCreate) (*snapshots.Snapshot, error) {
+func lookupSnapshotForClick(store snapshots.Store, c *componentClick) (*snapshots.Snapshot, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 
-	clicker := clickerUserID(ic)
+	clicker := c.userID
 	candidates := []string{}
 	if clicker != "" {
 		candidates = append(candidates, clicker)
 	}
-	if ic.ChannelID != "" && ic.ChannelID != clicker {
-		candidates = append(candidates, ic.ChannelID)
+	if c.channelID != "" && c.channelID != clicker {
+		candidates = append(candidates, c.channelID)
 	}
 
 	for _, target := range candidates {
-		snap, err := store.Read(ctx, snapshots.MakeKey(target, ic.Message.ID))
+		snap, err := store.Read(ctx, snapshots.MakeKey(target, c.messageID))
 		if err == nil {
 			return snap, nil
 		}
@@ -354,32 +352,16 @@ func lookupSnapshotForClick(store snapshots.Store, ic *discordgo.InteractionCrea
 // try, for diagnostic logging. Mirrors the actual candidate construction
 // so a mismatch between log output and the lookup logic surfaces as a
 // test failure, not a confusing log line.
-func lookupKeysFor(ic *discordgo.InteractionCreate) []string {
-	clicker := clickerUserID(ic)
-	msgID := ""
-	if ic.Message != nil {
-		msgID = ic.Message.ID
-	}
+func lookupKeysFor(c *componentClick) []string {
+	clicker := c.userID
 	keys := []string{}
 	if clicker != "" {
-		keys = append(keys, snapshots.MakeKey(clicker, msgID))
+		keys = append(keys, snapshots.MakeKey(clicker, c.messageID))
 	}
-	if ic.ChannelID != "" && ic.ChannelID != clicker {
-		keys = append(keys, snapshots.MakeKey(ic.ChannelID, msgID))
+	if c.channelID != "" && c.channelID != clicker {
+		keys = append(keys, snapshots.MakeKey(c.channelID, c.messageID))
 	}
 	return keys
-}
-
-// clickerUserID returns the Discord user id of whoever clicked. Discord
-// puts it in Member.User for guild interactions and User for DM ones.
-func clickerUserID(ic *discordgo.InteractionCreate) string {
-	if ic.Member != nil && ic.Member.User != nil {
-		return ic.Member.User.ID
-	}
-	if ic.User != nil {
-		return ic.User.ID
-	}
-	return ""
 }
 
 // responseRenderHook builds the ResponseRender closure threaded into

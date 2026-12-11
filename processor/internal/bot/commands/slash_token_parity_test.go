@@ -3,9 +3,8 @@ package commands
 import (
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
-
 	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/mappers"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 // TestSlashTrackTokensAreAllRecognized drives the /track mapper's output
@@ -35,31 +34,31 @@ func TestSlashTrackTokensAreAllRecognized(t *testing.T) {
 
 	cases := []struct {
 		name string
-		opts []*discordgo.ApplicationCommandInteractionDataOption
+		opts []namedOpt
 	}{
-		{"size class", []*discordgo.ApplicationCommandInteractionDataOption{
+		{"size class", []namedOpt{
 			sopt("pokemon", "25"), sopt("size", "xxl"),
 		}},
-		{"iv range", []*discordgo.ApplicationCommandInteractionDataOption{
+		{"iv range", []namedOpt{
 			sopt("pokemon", "25"), sopt("iv", "90-100"),
 		}},
-		{"distance and clean", []*discordgo.ApplicationCommandInteractionDataOption{
+		{"distance and clean", []namedOpt{
 			sopt("pokemon", "25"), iopt("distance", 250), bopt("clean", true),
 		}},
-		{"template", []*discordgo.ApplicationCommandInteractionDataOption{
+		{"template", []namedOpt{
 			sopt("pokemon", "25"), sopt("template", "pvp"),
 		}},
-		{"capitalised form", []*discordgo.ApplicationCommandInteractionDataOption{
+		{"capitalised form", []namedOpt{
 			sopt("pokemon", "25"), sopt("form", "Alola"),
 		}},
-		{"pvp leagues", []*discordgo.ApplicationCommandInteractionDataOption{
+		{"pvp leagues", []namedOpt{
 			sopt("pokemon", "25"), iopt("great_rank", 5), iopt("ultra_rank", 10),
 		}},
 	}
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			tokens, err := mappers.Track(c.opts)
+			tokens, err := mappers.Track(invocationOf(c.opts))
 			if err != nil {
 				t.Fatalf("mapper: %v", err)
 			}
@@ -76,20 +75,29 @@ func TestSlashTrackTokensAreAllRecognized(t *testing.T) {
 
 // sopt/iopt/bopt build slash option values. Mirrors the helpers in the mappers
 // package tests, which are not exported.
-func sopt(name, val string) *discordgo.ApplicationCommandInteractionDataOption {
-	return &discordgo.ApplicationCommandInteractionDataOption{
-		Name: name, Type: discordgo.ApplicationCommandOptionString, Value: val,
-	}
+// namedOpt is one named leaf option for a /track invocation.
+type namedOpt struct {
+	name string
+	val  slashopt.Value
 }
 
-func iopt(name string, val int) *discordgo.ApplicationCommandInteractionDataOption {
-	return &discordgo.ApplicationCommandInteractionDataOption{
-		Name: name, Type: discordgo.ApplicationCommandOptionInteger, Value: float64(val),
+// invocationOf builds the flat Invocation the mappers consume.
+func invocationOf(opts []namedOpt) slashopt.Invocation {
+	inv := slashopt.Invocation{Command: "track", Options: map[string]slashopt.Value{}}
+	for _, o := range opts {
+		inv.Options[o.name] = o.val
 	}
+	return inv
 }
 
-func bopt(name string, val bool) *discordgo.ApplicationCommandInteractionDataOption {
-	return &discordgo.ApplicationCommandInteractionDataOption{
-		Name: name, Type: discordgo.ApplicationCommandOptionBoolean, Value: val,
-	}
+func sopt(name, val string) namedOpt {
+	return namedOpt{name, slashopt.Value{Type: slashopt.OptionString, Str: val}}
+}
+
+func iopt(name string, val int) namedOpt {
+	return namedOpt{name, slashopt.Value{Type: slashopt.OptionInteger, Num: float64(val)}}
+}
+
+func bopt(name string, val bool) namedOpt {
+	return namedOpt{name, slashopt.Value{Type: slashopt.OptionBoolean, Bool: val}}
 }

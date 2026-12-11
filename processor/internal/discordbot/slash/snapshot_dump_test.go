@@ -52,6 +52,11 @@ func TestDumpSnapshots(t *testing.T) {
 		withOverride("en", "slash.desc.stop", "Pause alert delivery (resume with /start)"),
 	)
 	for _, c := range []struct{ key, canon string }{
+		{"cmd.version", "version"},
+		{"cmd.tracked", "tracked"},
+		{"cmd.help", "help"},
+		{"cmd.info", "info"},
+		{"cmd.language", "language"},
 		{"cmd.start", "start"},
 		{"cmd.stop", "stop"},
 		{"cmd.track", "track"},
@@ -71,7 +76,12 @@ func TestDumpSnapshots(t *testing.T) {
 		{"cmd.location", "location"},
 		{"cmd.summary", "summary"},
 	} {
-		def := buildCommandDef(bundle, c.key, c.canon)
+		b := bundle
+		if c.key == "cmd.language" {
+			// Matches TestSnapshotLanguage: pin the loaded language set.
+			b = testBundle(t, withOverride("de", "_seed", ""), withOverride("fr", "_seed", ""))
+		}
+		def := buildCommandDef(b, c.key, c.canon)
 		if def == nil {
 			t.Fatalf("nil def for %s", c.key)
 		}

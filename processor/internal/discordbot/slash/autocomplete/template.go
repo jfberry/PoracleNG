@@ -5,8 +5,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
-
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/dts"
 )
@@ -21,7 +19,7 @@ import (
 // consulted today — the underlying TemplateStore enumerates IDs that exist
 // for the platform regardless of language, and the selection chain handles
 // language fallback at render time.
-func Template(ctx context.Context, deps *bot.BotDeps, focused, commandType, platform, userLang string) []*discordgo.ApplicationCommandOptionChoice {
+func Template(ctx context.Context, deps *bot.BotDeps, focused, commandType, platform, userLang string) []Choice {
 	if deps == nil || deps.DTS == nil {
 		return nil
 	}
@@ -42,7 +40,7 @@ func Template(ctx context.Context, deps *bot.BotDeps, focused, commandType, plat
 	})
 
 	focusedLower := strings.ToLower(strings.TrimSpace(focused))
-	out := make([]*discordgo.ApplicationCommandOptionChoice, 0, 25)
+	out := make([]Choice, 0, 25)
 	for _, info := range sorted {
 		label := templateChoiceLabel(info)
 		if focusedLower != "" &&
@@ -50,7 +48,7 @@ func Template(ctx context.Context, deps *bot.BotDeps, focused, commandType, plat
 			!strings.Contains(strings.ToLower(label), focusedLower) {
 			continue
 		}
-		out = append(out, &discordgo.ApplicationCommandOptionChoice{Name: label, Value: info.ID})
+		out = append(out, Choice{Label: label, Value: info.ID})
 		if len(out) == 25 {
 			break
 		}
@@ -77,14 +75,14 @@ func templateChoiceLabel(info dts.UserTemplateInfo) string {
 // and caps the result at Discord's 25-choice limit. Exposed for tests and
 // for future option-typed autocompletes that already have a flat string
 // list in hand.
-func filterStringChoices(names []string, focused string) []*discordgo.ApplicationCommandOptionChoice {
+func filterStringChoices(names []string, focused string) []Choice {
 	focused = strings.ToLower(strings.TrimSpace(focused))
-	out := make([]*discordgo.ApplicationCommandOptionChoice, 0, 25)
+	out := make([]Choice, 0, 25)
 	for _, n := range names {
 		if focused != "" && !strings.Contains(strings.ToLower(n), focused) {
 			continue
 		}
-		out = append(out, &discordgo.ApplicationCommandOptionChoice{Name: n, Value: n})
+		out = append(out, Choice{Label: n, Value: n})
 		if len(out) == 25 {
 			break
 		}

@@ -3,8 +3,6 @@ package autocomplete
 import (
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
-
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/i18n"
 )
@@ -51,18 +49,18 @@ func dayGloss(prefix string) string {
 //
 // tr may be nil; translated day prefixes are then omitted (English is always
 // accepted by the parser).
-func TimeSpec(focused string, tr *i18n.Translator) []*discordgo.ApplicationCommandOptionChoice {
+func TimeSpec(focused string, tr *i18n.Translator) []Choice {
 	focused = strings.ToLower(strings.TrimSpace(focused))
 
-	out := make([]*discordgo.ApplicationCommandOptionChoice, 0, 25)
+	out := make([]Choice, 0, 25)
 	seen := make(map[string]bool)
 	add := func(value, label string) bool {
 		if seen[value] || len(out) >= 25 {
 			return len(out) < 25
 		}
 		seen[value] = true
-		out = append(out, &discordgo.ApplicationCommandOptionChoice{
-			Name:  truncateChoiceLabel(label),
+		out = append(out, Choice{
+			Label: truncateChoiceLabel(label),
 			Value: value,
 		})
 		return len(out) < 25

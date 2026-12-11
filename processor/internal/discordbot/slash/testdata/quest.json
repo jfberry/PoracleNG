@@ -1,4 +1,5 @@
 {
+  "type": 1,
   "name": "quest",
   "description": "Track a quest reward",
   "options": [
@@ -6,90 +7,50 @@
       "type": 3,
       "name": "pokemon",
       "description": "Pokemon reward",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": true,
-      "choices": null
+      "autocomplete": true
     },
     {
       "type": 3,
       "name": "item",
       "description": "Item reward (e.g. golden razz berry)",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": true,
-      "choices": null
+      "autocomplete": true
     },
     {
       "type": 4,
       "name": "stardust",
-      "description": "Stardust reward (minimum amount)",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
-      "choices": null
+      "description": "Stardust reward (minimum amount)"
     },
     {
       "type": 4,
       "name": "pokecoins",
-      "description": "Pokecoin reward (minimum amount)",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
-      "choices": null
+      "description": "Pokecoin reward (minimum amount)"
     },
     {
       "type": 3,
       "name": "candy",
       "description": "Candy reward pokemon",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": true,
-      "choices": null
+      "autocomplete": true
     },
     {
       "type": 3,
       "name": "mega_energy",
       "description": "Mega energy reward pokemon",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": true,
-      "choices": null
+      "autocomplete": true
     },
     {
       "type": 4,
       "name": "min_amount",
-      "description": "Minimum reward amount (item / candy / mega_energy only)",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
-      "choices": null
+      "description": "Minimum reward amount (item / candy / mega_energy only)"
     },
     {
       "type": 4,
       "name": "distance",
-      "description": "Alert radius in metres",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
-      "choices": null
+      "description": "Alert radius in metres"
     },
     {
       "type": 3,
       "name": "clean",
       "description": "Auto-delete the alert when the quest is completed",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
       "choices": [
         {
           "name": "Yes",
@@ -101,10 +62,6 @@
       "type": 3,
       "name": "summary",
       "description": "Buffer matches and dispatch in a scheduled batch instead of alerting immediately",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
       "choices": [
         {
           "name": "Yes",
@@ -116,31 +73,19 @@
       "type": 3,
       "name": "template",
       "description": "DTS template name",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": true,
-      "choices": null
+      "autocomplete": true
     },
     {
       "type": 3,
       "name": "location",
       "description": "Use a saved location instead of your default (requires distance:)",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": true,
-      "choices": null
+      "autocomplete": true
     },
     {
       "type": 3,
       "name": "areas",
       "description": "Restrict to specific areas (comma-separated)",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": true,
-      "choices": null
+      "autocomplete": true
     }
   ]
 }

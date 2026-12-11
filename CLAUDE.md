@@ -18,7 +18,7 @@ Processor (Go, port 3030)
     |  - Renders DTS Handlebars templates (jfberry/raymond) into Discord/Telegram messages
     |  - Delivers messages directly via Discord REST API and Telegram Bot API
     |  - Serves all /api/* endpoints (tracking CRUD, humans, profiles, geofence, tiles, config, masterdata, roles)
-    |  - Discord bot (discordgo gateway: commands, reconciliation, role management)
+    |  - Discord bot (disgo gateway: commands, reconciliation, role management)
     |  - Telegram bot (go-telegram-bot-api: commands, reconciliation)
     v
 Discord / Telegram
@@ -99,7 +99,7 @@ processor/                      # Go binary
       permissions.go            # Admin checks, command security, delegated admin
       target.go                 # BuildTarget (user/webhook override resolution)
       commands/                 # ~35 command implementations
-    discordbot/                 # Discord gateway bot (discordgo)
+    discordbot/                 # Discord gateway bot (disgo)
       bot.go                    # Gateway setup, message handling, NLP suggest
       reconciliation.go         # Periodic role sync + event-driven reconciliation
       channel.go, webhook.go    # Channel/webhook management commands
@@ -239,7 +239,7 @@ Delivery is handled via platform REST APIs (Discord API v10, Telegram Bot API).
 - Edit-before-send: if a job has an edit key matching a tracked message, edits instead of sending new
 
 **Discord** (`delivery/discord.go`):
-- Pure REST API (Discord API v10) — separate from the discordgo gateway used for commands/reconciliation
+- Pure REST API (Discord API v10) — separate from the disgo gateway used for commands/reconciliation
 - DM channel creation and caching
 - Channel, thread, and webhook sending
 - Image upload as multipart form data (`uploadEmbedImages` feature)
@@ -292,7 +292,7 @@ Post-match filters on buffered matches (#311), split between buffer time (`buffe
 
 ## Discord Reconciliation
 
-Reconciliation syncs Discord role membership with Poracle user registration. Runs in-process via discordgo in `internal/discordbot/reconciliation.go`. Configured via `[reconciliation.discord]` and triggered by `[discord] check_role = true`.
+Reconciliation syncs Discord role membership with Poracle user registration. Runs in-process via disgo in `internal/discordbot/reconciliation.go`. Configured via `[reconciliation.discord]` and triggered by `[discord] check_role = true`.
 
 **Periodic sync** (`syncDiscordRole`, every `check_role_interval` hours):
 1. Loads all `discord:user` humans from DB
@@ -307,8 +307,10 @@ Reconciliation syncs Discord role membership with Poracle user registration. Run
    - **Still has role**: Updates name (if `update_user_names`), syncs `blocked_alerts` from `command_security`
 
 **Event-driven** (`GuildMemberUpdate`, `GuildMemberRemove`):
-- discordgo gateway events trigger `reconcileSingleUser()` for immediate role change detection
+- disgo gateway events trigger `reconcileSingleUser()` for immediate role change detection
 - Requires `GuildMembers` privileged gateway intent enabled in Discord Developer Portal
+- The gateway also requests the `GUILDS` intent (not privileged, no operator action). Its channel/thread delete events auto-disable the registered Poracle row (`admin_disable = 1`) and post an admin notice. Before the disgo port the bot never received these events, so deletes were silently ignored.
+- The Discord library is `github.com/disgoorg/disgo`, pinned to main commit `84243699` (the v0.20.0 tag lacks gateway fixes #538, #676, #680, #686 and the REST rate-limiter race fix #688). disgo logs are routed into logrus. Design: `docs/superpowers/specs/2026-12-09-disgo-port-design.md`.
 
 **Area Security mode** (`[area_security] enabled = true`):
 - Instead of a single `user_role` list, roles are mapped to communities
@@ -423,7 +425,7 @@ These rules govern who can execute commands, what they target, and where they ca
 | Command | Behavior | Reason |
 |---------|----------|--------|
 | `!poracle` (all language variants) | Skips BuildTarget entirely, always targets sender | Registration command — runs in designated registration channels, has own `IsRegistrationChannel` validation |
-| Discord-specific commands (`!channel`, `!webhook`, `!role`, `!autocreate`, `!poracle-clean`, `!poracle-id`, `!poracle-emoji`) | Handled before BuildTarget by `handleDiscordCommand` | Require discordgo session directly, have their own permission checks |
+| Discord-specific commands (`!channel`, `!webhook`, `!role`, `!autocreate`, `!poracle-clean`, `!poracle-id`, `!poracle-emoji`) | Handled before BuildTarget by `handleDiscordCommand` | Require the disgo client directly, have their own permission checks |
 
 #### Permission levels
 

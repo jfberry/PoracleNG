@@ -7,6 +7,8 @@ metadata:
   originSessionId: 4f0cd2d1-e376-4269-8cd9-f7f43f29577e
 ---
 
+> **Note:** the Discord implementation has since moved from discordgo to disgo (see `docs/superpowers/specs/2026-12-09-disgo-port-design.md`). Type names in this document refer to discordgo.
+
 # PoracleNG Discord Slash Commands — Implementation Plan (DRAFT)
 
 > **Status:** Draft for discussion. Not committed upstream. Plan deliberately calls out open architectural decisions for debate, especially around test approach.

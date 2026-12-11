@@ -8,16 +8,16 @@ import (
 	"sort"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 )
 
 // Fingerprint returns a 16-char hex hash of the command set. Order-insensitive
 // (commands are sorted by name before hashing). Includes localizations and
-// every other JSON-serialized field on ApplicationCommand.
-func Fingerprint(cmds []*discordgo.ApplicationCommand) string {
-	sorted := make([]*discordgo.ApplicationCommand, len(cmds))
+// every other JSON-serialized field of each command.
+func Fingerprint(cmds []discord.ApplicationCommandCreate) string {
+	sorted := make([]discord.ApplicationCommandCreate, len(cmds))
 	copy(sorted, cmds)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].CommandName() < sorted[j].CommandName() })
 
 	h := sha256.New()
 	enc := json.NewEncoder(h)

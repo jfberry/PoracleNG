@@ -18,7 +18,6 @@ import (
 	"time"
 	_ "time/tzdata" // embed IANA timezone database as fallback
 
-	"github.com/bwmarrin/discordgo"
 	"github.com/gin-gonic/gin"
 	"github.com/jmoiron/sqlx"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -36,6 +35,7 @@ import (
 	"github.com/pokemon/poracleng/processor/internal/delivery"
 	"github.com/pokemon/poracleng/processor/internal/discordbot"
 	"github.com/pokemon/poracleng/processor/internal/discordbot/slash"
+	"github.com/pokemon/poracleng/processor/internal/discordroles"
 	"github.com/pokemon/poracleng/processor/internal/dts"
 	"github.com/pokemon/poracleng/processor/internal/enrichment"
 	"github.com/pokemon/poracleng/processor/internal/gamedata"
@@ -539,9 +539,9 @@ func main() {
 	// Human endpoints — Gin handles path parameter conflicts natively
 	var discordBot atomic.Pointer[discordbot.Bot]
 	roleDeps := &api.RoleDeps{
-		SessionFunc: func() *discordgo.Session {
+		ClientFunc: func() discordroles.Client {
 			if b := discordBot.Load(); b != nil {
-				return b.Session()
+				return b.RolesClient()
 			}
 			return nil
 		},
@@ -1164,16 +1164,14 @@ func main() {
 				if shutdownCtx.Err() != nil {
 					return
 				}
-				// Preserve split-bot mode's fatal handling for permanent
-				// configuration errors; single-bot mode can still deliver alerts.
-				if cfg.Discord.CommandToken != "" {
-					log.Fatalf("Discord command_token failed to start the gateway bot: %v — fix the token or unset [discord] command_token to fall back to single-bot operation", err)
-				}
-				log.Warnf("Discord bot failed to start: %v", err)
+				// Split-bot mode is fatal on a permanent failure; single-bot
+				// mode can still deliver alerts.
+				discordbot.ReportStartupError(err, cfg.Discord.CommandToken != "", log.Fatalf, log.Warnf)
 				return
 			}
 			if shutdownCtx.Err() != nil {
 				dbot.Close()
+				dbot.CloseREST()
 				return
 			}
 			discordBot.Store(dbot)
@@ -1209,9 +1207,9 @@ func main() {
 	// Resolve Discord IDs once the gateway becomes available, even if it
 	// connected after this handler was registered.
 	resolveDeps := api.ResolveDeps{
-		Cache:              resolveCache,
-		Humans:             humanStore,
-		DiscordSessionFunc: roleDeps.SessionFunc,
+		Cache:       resolveCache,
+		Humans:      humanStore,
+		DiscordFunc: roleDeps.ClientFunc,
 	}
 	if telegramBot != nil {
 		resolveDeps.TelegramAPI = telegramBot.API()
@@ -1281,6 +1279,11 @@ func main() {
 
 	// 3. Drain webhook workers → render queue → delivery queue
 	proc.Close()
+	// The Discord REST client outlives the gateway so admin notices raised
+	// during the drain above are still delivered.
+	if b := discordBot.Load(); b != nil {
+		b.CloseREST()
+	}
 	log.Infof("Shutdown complete")
 }
 

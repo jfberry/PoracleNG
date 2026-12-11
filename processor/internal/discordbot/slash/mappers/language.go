@@ -3,7 +3,7 @@ package mappers
 import (
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 // Language maps /language options to text tokens.
@@ -11,10 +11,10 @@ import (
 // lower-cased so locale codes match regardless of how the user typed
 // them (Discord choices already lower-case the value, but a manually
 // typed value from a renamed option must be normalised).
-func Language(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string, error) {
-	o := flattenOptions(opts)
-	if v, ok := o["code"]; ok && v.StringValue() != "" {
-		return []string{strings.ToLower(v.StringValue())}, nil
+func Language(inv slashopt.Invocation) ([]string, error) {
+	o := inv.Options
+	if v, ok := o["code"]; ok && v.String() != "" {
+		return []string{strings.ToLower(v.String())}, nil
 	}
 	return nil, nil
 }

@@ -1,7 +1,7 @@
 package mappers
 
 import (
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 // Fort maps /fort options to text-command tokens.
@@ -18,20 +18,20 @@ import (
 // processor/internal/bot/commands/fort.go. Out-of-range choice values
 // produce an empty token which we skip — the matcher will then fall
 // through to its `everything` default.
-func Fort(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string, error) {
-	o := flattenOptions(opts)
+func Fort(inv slashopt.Invocation) ([]string, error) {
+	o := inv.Options
 
 	rawType, present := o["fort_type"]
 	if !present {
 		return nil, &MapperError{Key: "error.slash.fort.no_type"}
 	}
-	typ := fortTypeName(int(rawType.IntValue()))
+	typ := fortTypeName(int(rawType.Int()))
 	if typ == "" {
 		return nil, &MapperError{Key: "error.slash.fort.no_type"}
 	}
 
 	tokens := []string{typ}
-	if v, ok := o["include_empty"]; ok && v.BoolValue() {
+	if v, ok := o["include_empty"]; ok && v.Bool {
 		tokens = append(tokens, "include empty")
 	}
 	appendCommonTail(&tokens, o)

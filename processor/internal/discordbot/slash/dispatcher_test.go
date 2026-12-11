@@ -1,6 +1,8 @@
 package slash
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,11 +10,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/events"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/config"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/autocomplete"
 	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/mappers"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 	"github.com/pokemon/poracleng/processor/internal/dts"
 	"github.com/pokemon/poracleng/processor/internal/gamedata"
 	"github.com/pokemon/poracleng/processor/internal/geofence"
@@ -33,21 +40,143 @@ func TestNewDispatcherStoresConfig(t *testing.T) {
 func TestHandleCommandSkipsWhenNoCommand(t *testing.T) {
 	d := NewDispatcher(Config{})
 	// No registration; HandleCommand should return without panic
-	d.HandleCommand(nil, nil)
+	d.HandleCommand(nil)
+	d.HandleAutocomplete(nil)
+	d.HandleCommand(&events.ApplicationCommandInteractionCreate{})
+	d.HandleAutocomplete(&events.AutocompleteInteractionCreate{})
+}
+
+// commandEvent decodes a slash command interaction and wraps it in the
+// gateway event, answering through respond.
+func commandEvent(t *testing.T, payload string, respond events.InteractionResponderFunc) *events.ApplicationCommandInteractionCreate {
+	t.Helper()
+	var i discord.ApplicationCommandInteraction
+	if err := json.Unmarshal([]byte(payload), &i); err != nil {
+		t.Fatal(err)
+	}
+	return &events.ApplicationCommandInteractionCreate{
+		GenericEvent:                  events.NewGenericEvent(nil, 0, 0),
+		ApplicationCommandInteraction: i,
+		Respond:                       respond,
+	}
+}
+
+// recordedResponse is one call to an event's responder.
+type recordedResponse struct {
+	typ  discord.InteractionResponseType
+	data discord.InteractionResponseData
+}
+
+// interactionsStub records the interaction-token REST calls.
+type interactionsStub struct {
+	rest.Rest
+	appIDs  []snowflake.ID
+	tokens  []string
+	updates []discord.MessageUpdate
+	follows []discord.MessageCreate
+}
+
+func (s *interactionsStub) UpdateInteractionResponse(appID snowflake.ID, token string, m discord.MessageUpdate, _ ...rest.RequestOpt) (*discord.Message, error) {
+	s.appIDs = append(s.appIDs, appID)
+	s.tokens = append(s.tokens, token)
+	s.updates = append(s.updates, m)
+	return &discord.Message{}, nil
+}
+
+func (s *interactionsStub) CreateFollowupMessage(appID snowflake.ID, token string, m discord.MessageCreate, _ ...rest.RequestOpt) (*discord.Message, error) {
+	s.follows = append(s.follows, m)
+	return &discord.Message{}, nil
+}
+
+// HandleCommand defers ephemerally through the event, then edits the
+// deferred response over the interaction-token endpoint with the app ID and
+// token the interaction carried.
+func TestHandleCommand_DefersThenEditsOverREST(t *testing.T) {
+	d := NewDispatcher(Config{})
+	stub := &interactionsStub{}
+	d.Attach(nil, stub, nil, nil, testBundle(t), &config.Config{})
+
+	var got []recordedResponse
+	e := commandEvent(t, `{"id":"1","application_id":"77","type":2,"token":"tok-1",
+		"channel":{"id":"21","type":1},"channel_id":"21","user":{"id":"31","username":"bob"},
+		"data":{"id":"9","name":"no-such-command","type":1}}`,
+		func(typ discord.InteractionResponseType, data discord.InteractionResponseData, _ ...rest.RequestOpt) error {
+			got = append(got, recordedResponse{typ, data})
+			return nil
+		})
+	d.HandleCommand(e)
+
+	if len(got) != 1 || got[0].typ != discord.InteractionResponseTypeDeferredCreateMessage {
+		t.Fatalf("responses = %+v, want one deferral", got)
+	}
+	if m, ok := got[0].data.(discord.MessageCreate); !ok || m.Flags != discord.MessageFlagEphemeral {
+		t.Errorf("deferral data = %#v, want ephemeral", got[0].data)
+	}
+	if len(stub.updates) != 1 || *stub.updates[0].Content != "🛑 Unknown command." {
+		t.Fatalf("edits = %+v", stub.updates)
+	}
+	if stub.appIDs[0] != 77 || stub.tokens[0] != "tok-1" {
+		t.Errorf("edit went to app %v token %q", stub.appIDs[0], stub.tokens[0])
+	}
+}
+
+// A failed deferral stops the dispatch: nothing else is sent.
+func TestHandleCommand_DeferFailureStops(t *testing.T) {
+	d := NewDispatcher(Config{})
+	stub := &interactionsStub{}
+	d.Attach(nil, stub, nil, nil, testBundle(t), &config.Config{})
+	e := commandEvent(t, `{"id":"1","application_id":"77","type":2,"token":"tok-1",
+		"user":{"id":"31","username":"bob"},"data":{"id":"9","name":"no-such-command","type":1}}`,
+		func(discord.InteractionResponseType, discord.InteractionResponseData, ...rest.RequestOpt) error {
+			return errors.New("expired")
+		})
+	d.HandleCommand(e)
+	if len(stub.updates)+len(stub.follows) != 0 {
+		t.Errorf("sent after a failed deferral: %+v %+v", stub.updates, stub.follows)
+	}
+}
+
+// Autocomplete answers in the initial response with string choices; an
+// unregistered user gets an empty list (not null).
+func TestHandleAutocomplete_RespondsWithChoices(t *testing.T) {
+	d := dispatcherWithFakeHumans(t, nil)
+	var got []recordedResponse
+	var i discord.AutocompleteInteraction
+	if err := json.Unmarshal([]byte(`{"id":"1","application_id":"77","type":4,"token":"tok",
+		"user":{"id":"31","username":"bob"},
+		"data":{"id":"9","name":"track","type":1,"options":[{"name":"pokemon","type":3,"value":"pik","focused":true}]}}`), &i); err != nil {
+		t.Fatal(err)
+	}
+	d.HandleAutocomplete(&events.AutocompleteInteractionCreate{
+		GenericEvent:            events.NewGenericEvent(nil, 0, 0),
+		AutocompleteInteraction: i,
+		Respond: func(typ discord.InteractionResponseType, data discord.InteractionResponseData, _ ...rest.RequestOpt) error {
+			got = append(got, recordedResponse{typ, data})
+			return nil
+		},
+	})
+	if len(got) != 1 || got[0].typ != discord.InteractionResponseTypeAutocompleteResult {
+		t.Fatalf("responses = %+v", got)
+	}
+	res, ok := got[0].data.(discord.AutocompleteResult)
+	if !ok || res.Choices == nil || len(res.Choices) != 0 {
+		t.Errorf("result = %#v, want an empty choice list", got[0].data)
+	}
 }
 
 func TestAttachStoresSessionAndDeps(t *testing.T) {
 	d := NewDispatcher(Config{Enabled: true})
-	s := &discordgo.Session{}
 	deps := &bot.BotDeps{}
 	reg := &bot.Registry{}
 	bundle := &i18n.Bundle{}
 	cfg := &config.Config{}
 
-	d.Attach(s, deps, reg, bundle, cfg)
+	rc := struct{ rest.Rest }{}
 
-	if d.session != s {
-		t.Error("session not stored")
+	d.Attach(nil, rc, deps, reg, bundle, cfg)
+
+	if d.rest != rc {
+		t.Error("rest client not stored")
 	}
 	if d.deps != deps {
 		t.Error("deps not stored")
@@ -112,13 +241,13 @@ func TestBuildContextSetsCoreFields(t *testing.T) {
 	d.bundle = bundle
 	d.cfgRoot = cfg
 
-	ic := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+	ic := caller{
 		ChannelID: "chan-1",
 		GuildID:   "guild-1",
-		Member: &discordgo.Member{
-			User: &discordgo.User{ID: "u-1", Username: "alice"},
-		},
-	}}
+		UserID:    "u-1",
+		UserName:  "alice",
+		Member:    true,
+	}
 
 	ctx, err := d.buildContext(ic, "cmd.version")
 	if err != nil {
@@ -164,10 +293,7 @@ func TestBuildContextDMHasEmptyGuild(t *testing.T) {
 	d.bundle = testBundle(t)
 	d.cfgRoot = &config.Config{}
 
-	ic := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
-		ChannelID: "dm-chan",
-		User:      &discordgo.User{ID: "u-2", Username: "bob"},
-	}}
+	ic := caller{ChannelID: "dm-chan", UserID: "u-2", UserName: "bob"}
 
 	ctx, err := d.buildContext(ic, "cmd.version")
 	if err != nil {
@@ -188,9 +314,7 @@ func TestBuildContextLanguageDefaultsToEnglish(t *testing.T) {
 	d.bundle = testBundle(t)
 	d.cfgRoot = &config.Config{}
 
-	ic := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
-		User: &discordgo.User{ID: "u-3"},
-	}}
+	ic := caller{UserID: "u-3"}
 
 	ctx, _ := d.buildContext(ic, "cmd.version")
 	if ctx.Language != "en" {
@@ -314,15 +438,8 @@ func dispatcherWithSecurity(t *testing.T, security map[string][]string) *Dispatc
 // buildInteractionWithRoles is a guild-style invocation with Member populated
 // (so userRoles returns the supplied list). Mirrors buildInteraction but
 // promotes the User into Member.User and adds Roles.
-func buildInteractionWithRoles(userID, guildID string, roles []string) *discordgo.InteractionCreate {
-	return &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
-		Type:    discordgo.InteractionApplicationCommand,
-		GuildID: guildID,
-		Member: &discordgo.Member{
-			User:  &discordgo.User{ID: userID, Username: userID},
-			Roles: roles,
-		},
-	}}
+func buildInteractionWithRoles(userID, guildID string, roles []string) caller {
+	return caller{GuildID: guildID, UserID: userID, UserName: userID, Member: true, MemberRoles: roles}
 }
 
 func TestCommandAllowedAdminBypass(t *testing.T) {
@@ -388,8 +505,8 @@ func TestCommandAllowedDMHasNoRoles(t *testing.T) {
 		"monster": {"role-tracker"},
 	})
 	ic := buildInteraction("42", "") // DM: User populated, Member nil
-	if ic.Member != nil {
-		t.Fatal("test setup: expected DM-style interaction with nil Member")
+	if ic.Member {
+		t.Fatal("test setup: expected DM-style interaction with no member data")
 	}
 	if d.commandAllowed(ic, "cmd.track", false) {
 		t.Error("DM with no roles should be denied for restricted command")
@@ -437,6 +554,22 @@ func TestLookupRolesGuildUsesMemberRoles(t *testing.T) {
 
 // --- autocomplete dispatcher helpers ---
 
+// testInv builds an autocomplete Invocation: cmd's focused option opt holds
+// focused, sub is the invoked sub-command ("" for none), sib are the other
+// string options.
+func testInv(cmd, opt, focused, sub string, sib map[string]string) slashopt.Invocation {
+	inv := slashopt.Invocation{
+		Command: cmd,
+		Sub:     sub,
+		Focused: opt,
+		Options: map[string]slashopt.Value{opt: {Type: slashopt.OptionString, Str: focused}},
+	}
+	for k, v := range sib {
+		inv.Options[k] = slashopt.Value{Type: slashopt.OptionString, Str: v}
+	}
+	return inv
+}
+
 func TestNewDispatcherRegistersAutocompleteListers(t *testing.T) {
 	// The constructor must wire the three built-in listers so HandleAutocomplete
 	// can route tracking/area/profile options without further setup.
@@ -448,77 +581,6 @@ func TestNewDispatcherRegistersAutocompleteListers(t *testing.T) {
 		if d.autocompleteRegistry.Lookup(name) == nil {
 			t.Errorf("lister %q not registered", name)
 		}
-	}
-}
-
-func TestFocusedOptionTopLevel(t *testing.T) {
-	opts := []*discordgo.ApplicationCommandInteractionDataOption{
-		{Name: "iv", Focused: true, Type: discordgo.ApplicationCommandOptionString, Value: "0-100"},
-	}
-	got := focusedOption(opts)
-	if got == nil || got.Name != "iv" {
-		t.Errorf("got %v, want option named iv", got)
-	}
-}
-
-func TestFocusedOptionNestedInSubCommand(t *testing.T) {
-	// /untrack raid <tracking> — sub-command "raid" wraps the focused option.
-	opts := []*discordgo.ApplicationCommandInteractionDataOption{
-		{
-			Name: "raid",
-			Type: discordgo.ApplicationCommandOptionSubCommand,
-			Options: []*discordgo.ApplicationCommandInteractionDataOption{
-				{Name: "tracking", Focused: true, Type: discordgo.ApplicationCommandOptionString, Value: ""},
-			},
-		},
-	}
-	got := focusedOption(opts)
-	if got == nil || got.Name != "tracking" {
-		t.Errorf("got %v, want nested option named tracking", got)
-	}
-}
-
-func TestFocusedOptionNoneFocused(t *testing.T) {
-	opts := []*discordgo.ApplicationCommandInteractionDataOption{
-		{Name: "iv"},
-		{Name: "pokemon"},
-	}
-	if got := focusedOption(opts); got != nil {
-		t.Errorf("expected nil, got %v", got)
-	}
-}
-
-func TestFocusedOptionEmptySlice(t *testing.T) {
-	if got := focusedOption(nil); got != nil {
-		t.Errorf("nil opts: got %v, want nil", got)
-	}
-}
-
-func TestFocusedStringValueStringType(t *testing.T) {
-	opt := &discordgo.ApplicationCommandInteractionDataOption{
-		Type:  discordgo.ApplicationCommandOptionString,
-		Value: "pika",
-	}
-	if got := focusedStringValue(opt); got != "pika" {
-		t.Errorf("got %q, want pika", got)
-	}
-}
-
-func TestFocusedStringValueNonString(t *testing.T) {
-	// Defensive read: an integer-typed option should not panic, but return ""
-	// (or the underlying string value if Discord sent one regardless).
-	opt := &discordgo.ApplicationCommandInteractionDataOption{
-		Type:  discordgo.ApplicationCommandOptionInteger,
-		Value: float64(42),
-	}
-	if got := focusedStringValue(opt); got != "" {
-		t.Errorf("non-string opt: got %q, want empty", got)
-	}
-}
-
-func TestFocusedStringValueNil(t *testing.T) {
-	if got := focusedStringValue(nil); got != "" {
-		t.Errorf("nil opt: got %q, want empty", got)
 	}
 }
 
@@ -542,56 +604,13 @@ func TestDtsTypeForKnownMappings(t *testing.T) {
 	}
 }
 
-func TestSubCommandNameReturnsSubCommandName(t *testing.T) {
-	ic := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
-		Type: discordgo.InteractionApplicationCommandAutocomplete,
-		Data: discordgo.ApplicationCommandInteractionData{
-			Name: "untrack",
-			Options: []*discordgo.ApplicationCommandInteractionDataOption{
-				{
-					Name: "raid",
-					Type: discordgo.ApplicationCommandOptionSubCommand,
-					Options: []*discordgo.ApplicationCommandInteractionDataOption{
-						{Name: "tracking", Focused: true, Type: discordgo.ApplicationCommandOptionString, Value: ""},
-					},
-				},
-			},
-		},
-	}}
-	if got := subCommandName(ic); got != "raid" {
-		t.Errorf("subCommandName=%q, want raid", got)
-	}
-}
-
-func TestSubCommandNameNoSubCommand(t *testing.T) {
-	// Flat options (no sub-command) — caller treats empty as "no subtype hint".
-	ic := &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
-		Type: discordgo.InteractionApplicationCommandAutocomplete,
-		Data: discordgo.ApplicationCommandInteractionData{
-			Name: "untrack",
-			Options: []*discordgo.ApplicationCommandInteractionDataOption{
-				{Name: "tracking", Focused: true, Type: discordgo.ApplicationCommandOptionString},
-			},
-		},
-	}}
-	if got := subCommandName(ic); got != "" {
-		t.Errorf("subCommandName=%q, want empty (no sub-command)", got)
-	}
-}
-
-func TestSubCommandNameNilInteraction(t *testing.T) {
-	if got := subCommandName(nil); got != "" {
-		t.Errorf("subCommandName(nil)=%q, want empty", got)
-	}
-}
-
 func TestRouteAutocompleteUnknownTupleReturnsNil(t *testing.T) {
 	// An option name we don't recognise should return nil — the caller still
 	// emits an empty autocomplete response, but we don't fabricate suggestions.
 	d := NewDispatcher(Config{})
 	d.bundle = testBundle(t)
 	d.cfgRoot = &config.Config{}
-	got := d.routeAutocomplete("track", "unknownopt", "abc", "en", nil)
+	got := d.routeAutocomplete(testInv("track", "unknownopt", "abc", "", nil), "", "en")
 	if got != nil {
 		t.Errorf("unknown opt: got %v, want nil", got)
 	}
@@ -600,7 +619,7 @@ func TestRouteAutocompleteUnknownTupleReturnsNil(t *testing.T) {
 func TestUserstateAutocompleteUnknownListerReturnsNil(t *testing.T) {
 	d := NewDispatcher(Config{})
 	d.bundle = testBundle(t)
-	got := d.userstateAutocomplete(nil, "no-such-lister", "", "")
+	got := d.userstateAutocomplete("", "no-such-lister", "", "")
 	if got != nil {
 		t.Errorf("unknown lister: got %v, want nil", got)
 	}
@@ -655,8 +674,8 @@ func TestRouteAutocomplete_MaxBattlePokemon_BoostsRecentActivity(t *testing.T) {
 	d.bundle = testBundle(t)
 	d.cfgRoot = &config.Config{}
 	d.deps = boostRouteDeps(t)
-	out := d.routeAutocomplete("maxbattle", "pokemon", "", "en", nil)
-	if len(out) == 0 || out[0].Name != "Mewtwo" {
+	out := d.routeAutocomplete(testInv("maxbattle", "pokemon", "", "", nil), "", "en")
+	if len(out) == 0 || out[0].Label != "Mewtwo" {
 		t.Errorf("/maxbattle pokemon empty focused: first=%+v, want Mewtwo (RecentActivity-active)", firstName(out))
 	}
 }
@@ -666,8 +685,8 @@ func TestRouteAutocomplete_QuestPokemon_BoostsRecentActivity(t *testing.T) {
 	d.bundle = testBundle(t)
 	d.cfgRoot = &config.Config{}
 	d.deps = boostRouteDeps(t)
-	out := d.routeAutocomplete("quest", "pokemon", "", "en", nil)
-	if len(out) == 0 || out[0].Name != "Charizard" {
+	out := d.routeAutocomplete(testInv("quest", "pokemon", "", "", nil), "", "en")
+	if len(out) == 0 || out[0].Label != "Charizard" {
 		t.Errorf("/quest pokemon empty focused: first=%+v, want Charizard", firstName(out))
 	}
 }
@@ -677,8 +696,8 @@ func TestRouteAutocomplete_QuestCandy_BoostsRecentActivity(t *testing.T) {
 	d.bundle = testBundle(t)
 	d.cfgRoot = &config.Config{}
 	d.deps = boostRouteDeps(t)
-	out := d.routeAutocomplete("quest", "candy", "", "en", nil)
-	if len(out) == 0 || out[0].Name != "Pikachu" {
+	out := d.routeAutocomplete(testInv("quest", "candy", "", "", nil), "", "en")
+	if len(out) == 0 || out[0].Label != "Pikachu" {
 		t.Errorf("/quest candy empty focused: first=%+v, want Pikachu", firstName(out))
 	}
 }
@@ -688,8 +707,8 @@ func TestRouteAutocomplete_QuestMegaEnergy_BoostsRecentActivity(t *testing.T) {
 	d.bundle = testBundle(t)
 	d.cfgRoot = &config.Config{}
 	d.deps = boostRouteDeps(t)
-	out := d.routeAutocomplete("quest", "mega_energy", "", "en", nil)
-	if len(out) == 0 || out[0].Name != "Charizard" {
+	out := d.routeAutocomplete(testInv("quest", "mega_energy", "", "", nil), "", "en")
+	if len(out) == 0 || out[0].Label != "Charizard" {
 		t.Errorf("/quest mega_energy empty focused: first=%+v, want Charizard", firstName(out))
 	}
 }
@@ -699,8 +718,8 @@ func TestRouteAutocomplete_QuestItem_BoostsRecentActivity(t *testing.T) {
 	d.bundle = testBundle(t)
 	d.cfgRoot = &config.Config{}
 	d.deps = boostRouteDeps(t)
-	out := d.routeAutocomplete("quest", "item", "", "en", nil)
-	if len(out) == 0 || out[0].Name != "Golden Razz Berry" {
+	out := d.routeAutocomplete(testInv("quest", "item", "", "", nil), "", "en")
+	if len(out) == 0 || out[0].Label != "Golden Razz Berry" {
 		t.Errorf("/quest item empty focused: first=%+v, want Golden Razz Berry", firstName(out))
 	}
 }
@@ -710,8 +729,8 @@ func TestRouteAutocomplete_InvasionGruntType_BoostsRecentActivity(t *testing.T) 
 	d.bundle = testBundle(t)
 	d.cfgRoot = &config.Config{}
 	d.deps = boostRouteDeps(t)
-	out := d.routeAutocomplete("invasion", "grunt_type", "", "en", nil)
-	if len(out) == 0 || out[0].Name != "Water Grunt" {
+	out := d.routeAutocomplete(testInv("invasion", "grunt_type", "", "", nil), "", "en")
+	if len(out) == 0 || out[0].Label != "Water Grunt" {
 		t.Errorf("/invasion grunt_type empty focused: first=%+v, want Water Grunt (TypeID 11)", firstName(out))
 	}
 }
@@ -726,8 +745,8 @@ func TestRouteAutocomplete_QuestPokemon_NonEmptyFocusedNoBoost(t *testing.T) {
 	// Search for "pika" — RecentActivity has Charizard (6), so a non-typed
 	// boost would surface it first. With typed search active, the underlying
 	// Pokemon autocomplete should put Pikachu first.
-	out := d.routeAutocomplete("quest", "pokemon", "pika", "en", nil)
-	if len(out) == 0 || out[0].Name != "Pikachu" {
+	out := d.routeAutocomplete(testInv("quest", "pokemon", "pika", "", nil), "", "en")
+	if len(out) == 0 || out[0].Label != "Pikachu" {
 		t.Errorf("non-empty focused 'pika': first=%+v, want Pikachu (no boost)", firstName(out))
 	}
 }
@@ -741,17 +760,17 @@ func TestRouteAutocomplete_NilRecentActivity_Survives(t *testing.T) {
 	deps := boostRouteDeps(t)
 	deps.RecentActivity = nil
 	d.deps = deps
-	out := d.routeAutocomplete("maxbattle", "pokemon", "", "en", nil)
+	out := d.routeAutocomplete(testInv("maxbattle", "pokemon", "", "", nil), "", "en")
 	if len(out) == 0 {
 		t.Errorf("/maxbattle pokemon with nil RecentActivity: got empty, want fallthrough to Pokemon autocomplete")
 	}
 }
 
-func firstName(c []*discordgo.ApplicationCommandOptionChoice) string {
+func firstName(c []autocomplete.Choice) string {
 	if len(c) == 0 {
 		return "<empty>"
 	}
-	return c[0].Name
+	return c[0].Label
 }
 
 // costumeFormRouteDeps builds a minimal BotDeps with a translated pokemon,
@@ -785,26 +804,14 @@ func costumeFormRouteDeps(t *testing.T) *bot.BotDeps {
 	return &bot.BotDeps{Translations: bundle, GameData: gd, Cfg: &config.Config{}, RecentActivity: ra}
 }
 
-func trackPokemonSiblingIC(pokemon string) *discordgo.InteractionCreate {
-	return &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
-		Type: discordgo.InteractionApplicationCommandAutocomplete,
-		Data: discordgo.ApplicationCommandInteractionData{
-			Name: "track",
-			Options: []*discordgo.ApplicationCommandInteractionDataOption{
-				{Name: "pokemon", Type: discordgo.ApplicationCommandOptionString, Value: pokemon},
-			},
-		},
-	}}
-}
-
 func TestRouteAutocomplete_TrackCostume_BoostsRecentForPokemon(t *testing.T) {
 	d := NewDispatcher(Config{})
 	d.bundle = testBundle(t)
 	d.cfgRoot = &config.Config{}
 	d.deps = costumeFormRouteDeps(t)
-	ic := trackPokemonSiblingIC("pikachu")
-	out := d.routeAutocomplete("track", "costume", "", "en", ic)
-	if len(out) == 0 || out[0].Name != "Holiday 2016" {
+	sib := map[string]string{"pokemon": "pikachu"}
+	out := d.routeAutocomplete(testInv("track", "costume", "", "", sib), "", "en")
+	if len(out) == 0 || out[0].Label != "Holiday 2016" {
 		t.Errorf("/track costume empty focused: first=%+v, want Holiday 2016 (recent costume 1 for pikachu)", firstName(out))
 	}
 }
@@ -814,9 +821,9 @@ func TestRouteAutocomplete_TrackForm_BoostsRecentForPokemon(t *testing.T) {
 	d.bundle = testBundle(t)
 	d.cfgRoot = &config.Config{}
 	d.deps = costumeFormRouteDeps(t)
-	ic := trackPokemonSiblingIC("pikachu")
-	out := d.routeAutocomplete("track", "form", "", "en", ic)
-	if len(out) == 0 || out[0].Name != "Winter 2023" {
+	sib := map[string]string{"pokemon": "pikachu"}
+	out := d.routeAutocomplete(testInv("track", "form", "", "", sib), "", "en")
+	if len(out) == 0 || out[0].Label != "Winter 2023" {
 		t.Errorf("/track form empty focused: first=%+v, want Winter 2023 (recent form 680 for pikachu)", firstName(out))
 	}
 }
@@ -829,25 +836,10 @@ func TestRouteAutocomplete_TrackCostume_NoPokemonNoBoost(t *testing.T) {
 	// No sibling pokemon → flat alphabetical list ("Flying" first), recency not
 	// applied. The recent costume ("Holiday 2016", id 1) must NOT be boosted to
 	// the top.
-	out := d.routeAutocomplete("track", "costume", "", "en", trackPokemonSiblingIC(""))
-	if len(out) == 0 || out[0].Name != "Flying" {
+	out := d.routeAutocomplete(testInv("track", "costume", "", "", map[string]string{"pokemon": ""}), "", "en")
+	if len(out) == 0 || out[0].Label != "Flying" {
 		t.Errorf("/track costume with no pokemon should be flat/alphabetical (Flying first), got first=%+v", firstName(out))
 	}
-}
-
-// raidBossSiblingIC builds a /raid autocomplete interaction with a sibling
-// `boss` option (not `pokemon` — /raid has no pokemon option) set to the
-// given value, mirroring trackPokemonSiblingIC for the raid command.
-func raidBossSiblingIC(boss string) *discordgo.InteractionCreate {
-	return &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
-		Type: discordgo.InteractionApplicationCommandAutocomplete,
-		Data: discordgo.ApplicationCommandInteractionData{
-			Name: "raid",
-			Options: []*discordgo.ApplicationCommandInteractionDataOption{
-				{Name: "boss", Type: discordgo.ApplicationCommandOptionString, Value: boss},
-			},
-		},
-	}}
 }
 
 func TestRouteAutocomplete_RaidCostume_BoostsRecentForBoss(t *testing.T) {
@@ -868,9 +860,9 @@ func TestRouteAutocomplete_RaidCostume_BoostsRecentForBoss(t *testing.T) {
 	deps.RecentActivity = tracker.NewRecentActivity()
 	deps.RecentActivity.RecordRaidCostume(25, 1)
 	d.deps = deps
-	ic := raidBossSiblingIC("pikachu")
-	out := d.routeAutocomplete("raid", "costume", "", "en", ic)
-	if len(out) == 0 || out[0].Name != "Holiday 2016" {
+	sib := map[string]string{"boss": "pikachu"}
+	out := d.routeAutocomplete(testInv("raid", "costume", "", "", sib), "", "en")
+	if len(out) == 0 || out[0].Label != "Holiday 2016" {
 		t.Errorf("/raid costume empty focused: first=%+v, want Holiday 2016 (recent raid costume 1 for pikachu)", firstName(out))
 	}
 }
@@ -893,9 +885,9 @@ func TestRouteAutocomplete_RaidForm_BoostsRecentForBoss(t *testing.T) {
 	deps.RecentActivity = tracker.NewRecentActivity()
 	deps.RecentActivity.RecordRaidForm(25, 680)
 	d.deps = deps
-	ic := raidBossSiblingIC("pikachu")
-	out := d.routeAutocomplete("raid", "form", "", "en", ic)
-	if len(out) == 0 || out[0].Name != "Winter 2023" {
+	sib := map[string]string{"boss": "pikachu"}
+	out := d.routeAutocomplete(testInv("raid", "form", "", "", sib), "", "en")
+	if len(out) == 0 || out[0].Label != "Winter 2023" {
 		t.Errorf("/raid form empty focused: first=%+v, want Winter 2023 (recent raid form)", firstName(out))
 	}
 }
@@ -908,13 +900,13 @@ func TestRouteAutocompleteTimesIsRouted(t *testing.T) {
 	d.cfgRoot = &config.Config{}
 
 	for _, cmd := range []string{"profile", "summary"} {
-		got := d.routeAutocomplete(cmd, "times", "wee", "en", nil)
+		got := d.routeAutocomplete(testInv(cmd, "times", "wee", "", nil), "", "en")
 		if len(got) == 0 {
 			t.Fatalf("/%s times returned no choices — route not wired", cmd)
 		}
 		var weekday bool
 		for _, c := range got {
-			if v, _ := c.Value.(string); strings.HasPrefix(v, "weekday") {
+			if v := c.Value; strings.HasPrefix(v, "weekday") {
 				weekday = true
 			}
 		}
@@ -952,7 +944,7 @@ func TestRouteAutocompleteHelpTopicIsRouted(t *testing.T) {
 	d.cfgRoot = &config.Config{}
 	d.deps = &bot.BotDeps{DTS: ts}
 
-	got := d.routeAutocomplete("help", "topic", "", "en", nil)
+	got := d.routeAutocomplete(testInv("help", "topic", "", "", nil), "", "en")
 	if len(got) == 0 {
 		t.Fatal("help/topic returned no choices — the route is not wired")
 	}
@@ -966,24 +958,6 @@ func TestRouteAutocompleteHelpTopicIsRouted(t *testing.T) {
 		t.Errorf("expected the 'track' help topic, got %v", got)
 	}
 
-}
-
-// areaSubcommandIC builds an /area <sub> autocomplete interaction with the
-// `area` option focused, invoked by a DM user (Interaction.User).
-func areaSubcommandIC(sub, userID string) *discordgo.InteractionCreate {
-	return &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
-		Type: discordgo.InteractionApplicationCommandAutocomplete,
-		User: &discordgo.User{ID: userID},
-		Data: discordgo.ApplicationCommandInteractionData{
-			Name: "area",
-			Options: []*discordgo.ApplicationCommandInteractionDataOption{
-				{Name: sub, Type: discordgo.ApplicationCommandOptionSubCommand,
-					Options: []*discordgo.ApplicationCommandInteractionDataOption{
-						{Name: "area", Type: discordgo.ApplicationCommandOptionString, Focused: true},
-					}},
-			},
-		},
-	}}
 }
 
 // areaRouteDeps wires a human with one selected area ("london") against a
@@ -1007,11 +981,11 @@ func TestRouteAutocompleteAreaAddOffersUnselectedAreas(t *testing.T) {
 	d.cfgRoot = &config.Config{}
 	d.deps = areaRouteDeps(t)
 
-	out := d.routeAutocomplete("area", "area", "", "en", areaSubcommandIC("add", "discord:user:42"))
+	out := d.routeAutocomplete(testInv("area", "area", "", "add", nil), "discord:user:42", "en")
 
 	got := map[string]bool{}
 	for _, c := range out {
-		got[c.Name] = true
+		got[c.Label] = true
 	}
 	if got["London"] {
 		t.Errorf("/area add offered an already-selected area: %v", got)
@@ -1027,26 +1001,11 @@ func TestRouteAutocompleteAreaRemoveOffersSelectedAreas(t *testing.T) {
 	d.cfgRoot = &config.Config{}
 	d.deps = areaRouteDeps(t)
 
-	out := d.routeAutocomplete("area", "area", "", "en", areaSubcommandIC("remove", "discord:user:42"))
+	out := d.routeAutocomplete(testInv("area", "area", "", "remove", nil), "discord:user:42", "en")
 
-	if len(out) != 1 || !strings.EqualFold(out[0].Name, "london") {
+	if len(out) != 1 || !strings.EqualFold(out[0].Label, "london") {
 		t.Fatalf("/area remove choices = %v, want just the selected area", out)
 	}
-}
-
-// trackerAreasIC builds a /<cmd> autocomplete interaction with the flat
-// `areas` option focused (tracker commands have no sub-command layer).
-func trackerAreasIC(cmd, userID string) *discordgo.InteractionCreate {
-	return &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
-		Type: discordgo.InteractionApplicationCommandAutocomplete,
-		User: &discordgo.User{ID: userID},
-		Data: discordgo.ApplicationCommandInteractionData{
-			Name: cmd,
-			Options: []*discordgo.ApplicationCommandInteractionDataOption{
-				{Name: "areas", Type: discordgo.ApplicationCommandOptionString, Focused: true},
-			},
-		},
-	}}
 }
 
 // The tracker `areas:` option overrides the rule's areas outright, so every
@@ -1058,11 +1017,11 @@ func TestRouteAutocompleteTrackerAreasOffersAllAvailable(t *testing.T) {
 	d.cfgRoot = &config.Config{}
 	d.deps = areaRouteDeps(t)
 
-	out := d.routeAutocomplete("track", "areas", "", "en", trackerAreasIC("track", "discord:user:42"))
+	out := d.routeAutocomplete(testInv("track", "areas", "", "", nil), "discord:user:42", "en")
 
 	got := map[string]bool{}
 	for _, c := range out {
-		got[c.Name] = true
+		got[c.Label] = true
 	}
 	if !got["London"] || !got["Paris"] || !got["Berlin"] {
 		t.Errorf("tracker areas: want every available area, got %v", got)
@@ -1077,13 +1036,13 @@ func TestRouteAutocompleteTrackerAreasAppendsToTypedList(t *testing.T) {
 	d.cfgRoot = &config.Config{}
 	d.deps = areaRouteDeps(t)
 
-	out := d.routeAutocomplete("track", "areas", "London,", "en", trackerAreasIC("track", "discord:user:42"))
+	out := d.routeAutocomplete(testInv("track", "areas", "London,", "", nil), "discord:user:42", "en")
 
 	if len(out) != 2 {
 		t.Fatalf("got %d choices, want 2 (London already typed): %v", len(out), out)
 	}
 	for _, c := range out {
-		v, _ := c.Value.(string)
+		v := c.Value
 		if !strings.HasPrefix(v, "London,") {
 			t.Errorf("choice %q would replace the typed list instead of appending", v)
 		}
@@ -1097,7 +1056,7 @@ func TestRouteAutocompleteAreaAddBareValueWhenNothingTyped(t *testing.T) {
 	d.cfgRoot = &config.Config{}
 	d.deps = areaRouteDeps(t)
 
-	out := d.routeAutocomplete("area", "area", "pa", "en", areaSubcommandIC("add", "discord:user:42"))
+	out := d.routeAutocomplete(testInv("area", "area", "pa", "add", nil), "discord:user:42", "en")
 
 	if len(out) != 1 || out[0].Value != "Paris" {
 		t.Fatalf("got %v, want a single bare Paris choice", out)
@@ -1121,11 +1080,11 @@ func TestRouteAutocompleteAreaSubcommandsAppend(t *testing.T) {
 			d.cfgRoot = &config.Config{}
 			d.deps = areaRouteDeps(t)
 
-			out := d.routeAutocomplete("area", "area", tc.focused, "en", areaSubcommandIC(tc.sub, "discord:user:42"))
+			out := d.routeAutocomplete(testInv("area", "area", tc.focused, tc.sub, nil), "discord:user:42", "en")
 
 			var got []string
 			for _, c := range out {
-				v, _ := c.Value.(string)
+				v := c.Value
 				got = append(got, v)
 			}
 			if !reflect.DeepEqual(got, tc.want) {
@@ -1143,9 +1102,73 @@ func TestRouteAutocompleteAreaRemoveUsesDisplayCasing(t *testing.T) {
 	d.cfgRoot = &config.Config{}
 	d.deps = areaRouteDeps(t)
 
-	out := d.routeAutocomplete("area", "area", "", "en", areaSubcommandIC("remove", "discord:user:42"))
+	out := d.routeAutocomplete(testInv("area", "area", "", "remove", nil), "discord:user:42", "en")
 
-	if len(out) != 1 || out[0].Name != "London" {
+	if len(out) != 1 || out[0].Label != "London" {
 		t.Fatalf("got %v, want the display-cased London", out)
+	}
+}
+
+// A /raid form invocation cascades from the sibling boss option: the choices
+// are that boss's named forms, exactly as the form autocomplete yields for the
+// same input.
+func TestRouteAutocomplete_UsesInvocation(t *testing.T) {
+	d := NewDispatcher(Config{})
+	d.bundle = testBundle(t)
+	d.cfgRoot = &config.Config{}
+	bundle := i18n.NewBundle()
+	bundle.AddTranslator(i18n.NewTranslator("en", map[string]string{
+		"poke_150": "Mewtwo",
+		"form_900": "Armored",
+		"form_901": "Shadow",
+	}))
+	bundle.LinkFallbacks()
+	d.deps = &bot.BotDeps{
+		Translations: bundle,
+		Cfg:          &config.Config{},
+		GameData: &gamedata.GameData{Monsters: map[gamedata.MonsterKey]*gamedata.Monster{
+			{ID: 150, Form: 0}:   {PokemonID: 150},
+			{ID: 150, Form: 900}: {PokemonID: 150, FormID: 900},
+			{ID: 150, Form: 901}: {PokemonID: 150, FormID: 901},
+		}},
+	}
+
+	inv := slashopt.Invocation{
+		Command: "raid",
+		Focused: "form",
+		Options: map[string]slashopt.Value{
+			"boss": {Type: slashopt.OptionString, Str: "mewtwo"},
+			"form": {Type: slashopt.OptionString, Str: "arm"},
+		},
+	}
+	got := d.routeAutocomplete(inv, "discord:user:1", "en")
+	want := autocomplete.Form(context.Background(), d.deps, "mewtwo", "arm", "en")
+	if len(want) != 1 || want[0].Label != "Armored" {
+		t.Fatalf("fixture sanity: Form = %+v, want one Armored choice", want)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("routeAutocomplete = %+v, want %+v", got, want)
+	}
+}
+
+func TestChoicesToDisgo(t *testing.T) {
+	if got := choicesToDisgo(nil); got != nil {
+		t.Errorf("nil in: got %v, want nil", got)
+	}
+	if got := choicesToDisgo([]autocomplete.Choice{}); got == nil || len(got) != 0 {
+		t.Errorf("empty in: got %#v, want non-nil empty slice", got)
+	}
+	got := choicesToDisgo([]autocomplete.Choice{{Label: "Pikachu", Value: "pikachu"}})
+	if len(got) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+	c, ok := got[0].(discord.AutocompleteChoiceString)
+	if !ok || c.Name != "Pikachu" || c.Value != "pikachu" {
+		t.Errorf("got %#v", got[0])
+	}
+	// The wire shape Discord receives: {"name":..., "value":...}.
+	raw, _ := json.Marshal(got[0])
+	if string(raw) != `{"name":"Pikachu","value":"pikachu"}` {
+		t.Errorf("wire = %s", raw)
 	}
 }

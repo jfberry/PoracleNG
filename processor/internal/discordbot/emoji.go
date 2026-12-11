@@ -1,26 +1,27 @@
 package discordbot
 
 import (
-	"encoding/base64"
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/disgoutil"
 	"github.com/pokemon/poracleng/processor/internal/uicons"
 )
 
 // handleEmoji handles the !poracle-emoji text command (Discord-specific
 // gateway path). Forwards to RunEmojiOperation and emits each reply directly
-// via the session so progress streams as the upload runs.
-func (b *Bot) handleEmoji(s *discordgo.Session, m *discordgo.MessageCreate, args []string) {
+// so progress streams as the upload runs.
+func (b *Bot) handleEmoji(m *message, args []string) {
 	if !bot.IsAdmin(b.Cfg, "discord", m.Author.ID) {
-		s.MessageReactionAdd(m.ChannelID, m.ID, "🙅")
+		_ = b.react(m.ChannelID, m.ID, "🙅")
 		return
 	}
 
@@ -44,13 +45,13 @@ func (b *Bot) handleEmoji(s *discordgo.Session, m *discordgo.MessageCreate, args
 	}
 
 	for _, reply := range b.RunEmojiOperation(m.ChannelID, guildID, upload, overwrite) {
-		b.sendOneReply(s, m, reply)
+		b.sendOneReply(m, reply)
 	}
 }
 
 // RunEmojiOperation is the shared core for both `!poracle-emoji` and
 // `!poracle-admin emoji upload` / `discord-config`. It streams progress
-// messages directly to the channel via b.session as work proceeds (uploads
+// messages directly to the channel over REST as work proceeds (uploads
 // take a while), and returns the final reply slice (the emoji.json
 // attachment, or any setup errors).
 //
@@ -71,25 +72,31 @@ func (b *Bot) RunEmojiOperation(channelID, guildID string, upload, overwrite boo
 		return []bot.Reply{{Text: "Currently configured img_url is not a uicons repository"}}
 	}
 
-	s := b.session
-	if s == nil {
+	if b.rest == nil {
 		return []bot.Reply{{Text: "Discord session not available"}}
 	}
+	// A guild ID that isn't a snowflake is "not found", reported like a
+	// failed emoji load, with no request made.
+	ids, err := parseIDs(guildID)
+	if err != nil {
+		return []bot.Reply{{Text: fmt.Sprintf("Failed to load guild emojis: %v", err)}}
+	}
+	gid := ids[0]
 
 	// Create a temporary Uicons instance to resolve icon URLs.
 	icons := uicons.New(imgURL, "png")
 
-	existingEmojis, err := s.GuildEmojis(guildID)
+	existingEmojis, err := b.rest.GetEmojis(gid)
 	if err != nil {
 		return []bot.Reply{{Text: fmt.Sprintf("Failed to load guild emojis: %v", err)}}
 	}
-	emojiMap := make(map[string]*discordgo.Emoji, len(existingEmojis))
+	emojiMap := make(map[string]discord.Emoji, len(existingEmojis))
 	for _, e := range existingEmojis {
 		emojiMap[e.Name] = e
 	}
 
 	if upload {
-		s.ChannelMessageSend(channelID, "Beginning upload of emojis, this may take a little while. Don't run a second time unless you are told it is finished!")
+		_, _ = b.sendText(channelID, "Beginning upload of emojis, this may take a little while. Don't run a second time unless you are told it is finished!")
 	}
 
 	poracleEmoji := make(map[string]emojiInfo)
@@ -101,43 +108,46 @@ func (b *Bot) RunEmojiOperation(channelID, guildID string, upload, overwrite boo
 
 		if upload && url != "" && !strings.HasSuffix(url, "/0.png") {
 			if existing, ok := emojiMap[discordName]; ok && overwrite {
-				if err := s.GuildEmojiDelete(guildID, existing.ID); err != nil {
+				if err := b.rest.DeleteEmoji(gid, existing.ID); err != nil {
 					log.Warnf("discord bot: delete emoji %s: %v", discordName, err)
 				}
 				delete(emojiMap, discordName)
 			}
 
 			if _, exists := emojiMap[discordName]; !exists {
-				s.ChannelMessageSend(channelID, fmt.Sprintf("Uploading %s from %s", discordName, url))
+				_, _ = b.sendText(channelID, fmt.Sprintf("Uploading %s from %s", discordName, url))
 
 				imageData, err := downloadImage(client, url)
 				if err != nil {
 					log.Warnf("discord bot: download emoji %s from %s: %v", discordName, url, err)
-					s.ChannelMessageSend(channelID, fmt.Sprintf("Failed to download %s", discordName))
+					_, _ = b.sendText(channelID, fmt.Sprintf("Failed to download %s", discordName))
 					return
 				}
 
-				b64 := "data:image/png;base64," + base64.StdEncoding.EncodeToString(imageData)
-				emoji, err := s.GuildEmojiCreate(guildID, &discordgo.EmojiParams{
+				emoji, err := b.rest.CreateEmoji(gid, discord.EmojiCreate{
 					Name:  discordName,
-					Image: b64,
+					Image: *discord.NewIconRaw(discord.IconTypePNG, imageData),
 				})
 				if err != nil {
 					log.Warnf("discord bot: create emoji %s: %v", discordName, err)
-					s.ChannelMessageSend(channelID, fmt.Sprintf("Failed to upload %s: %v", discordName, err))
+					_, _ = b.sendText(channelID, fmt.Sprintf("Failed to upload %s: %v", discordName, err))
 					return
 				}
-				emojiMap[discordName] = emoji
+				if emoji == nil {
+					log.Warnf("discord bot: create emoji %s: empty response", discordName)
+					return
+				}
+				emojiMap[discordName] = *emoji
 
 				// Rate limit: Discord has a limit on emoji creation.
 				time.Sleep(1 * time.Second)
 			}
 		} else if url != "" && strings.HasSuffix(url, "/0.png") {
-			s.ChannelMessageSend(channelID, fmt.Sprintf("Repository does not have a suitable emoji for %s", discordName))
+			_, _ = b.sendText(channelID, fmt.Sprintf("Repository does not have a suitable emoji for %s", discordName))
 		}
 
 		if e, ok := emojiMap[discordName]; ok {
-			poracleEmoji[name] = emojiInfo{name: discordName, id: e.ID}
+			poracleEmoji[name] = emojiInfo{name: discordName, id: disgoutil.IDString(e.ID)}
 		}
 	}
 
@@ -210,21 +220,17 @@ func (b *Bot) RunEmojiOperation(channelID, guildID string, upload, overwrite boo
 	}}
 }
 
-// sendOneReply emits one bot.Reply via the gateway session, referencing the
+// sendOneReply emits one bot.Reply, an attachment referencing the
 // triggering message. Used by handleEmoji to forward the RunEmojiOperation
 // reply slice to the channel.
-func (b *Bot) sendOneReply(s *discordgo.Session, m *discordgo.MessageCreate, reply bot.Reply) {
+func (b *Bot) sendOneReply(m *message, reply bot.Reply) {
 	if reply.Attachment != nil {
-		_, err := s.ChannelMessageSendComplex(m.ChannelID, &discordgo.MessageSend{
-			Content: reply.Text,
-			Reference: &discordgo.MessageReference{
-				MessageID: m.ID,
-				ChannelID: m.ChannelID,
-				GuildID:   m.GuildID,
-			},
-			Files: []*discordgo.File{{
+		_, err := b.sendMessage(m.ChannelID, discord.MessageCreate{
+			Content:          reply.Text,
+			MessageReference: replyReference(m.ID, m.ChannelID, m.GuildID),
+			Files: []*discord.File{{
 				Name:   reply.Attachment.Filename,
-				Reader: strings.NewReader(string(reply.Attachment.Content)),
+				Reader: bytes.NewReader(reply.Attachment.Content),
 			}},
 		})
 		if err != nil {
@@ -233,7 +239,7 @@ func (b *Bot) sendOneReply(s *discordgo.Session, m *discordgo.MessageCreate, rep
 		return
 	}
 	if reply.Text != "" {
-		s.ChannelMessageSend(m.ChannelID, reply.Text)
+		_, _ = b.sendText(m.ChannelID, reply.Text)
 	}
 }
 

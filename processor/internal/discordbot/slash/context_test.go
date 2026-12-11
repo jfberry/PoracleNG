@@ -1,9 +1,11 @@
 package slash
 
 import (
+	"encoding/json"
+	"reflect"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/config"
@@ -40,15 +42,12 @@ func dispatcherWithFakeHumans(t *testing.T, humans map[string]*store.HumanLite) 
 	return d
 }
 
-// buildInteraction constructs a minimal InteractionCreate for a DM-style
-// invocation (User populated, Member nil). Caller can mutate ic.Locale or
-// promote to a guild interaction by replacing User with Member.
-func buildInteraction(userID, channelID string) *discordgo.InteractionCreate {
-	return &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
-		Type:      discordgo.InteractionApplicationCommand,
-		ChannelID: channelID,
-		User:      &discordgo.User{ID: userID, Username: userID},
-	}}
+// buildInteraction constructs the caller of a minimal DM-style invocation
+// (no member data). Callers can set ic.Locale or promote it to a guild
+// interaction. TestCallerFrom_* cover reading a caller out of disgo
+// interaction values.
+func buildInteraction(userID, channelID string) caller {
+	return caller{ChannelID: channelID, UserID: userID, UserName: userID}
 }
 
 // dispatcherWithFakeHuman seeds the mock store with one full *store.Human so
@@ -97,11 +96,11 @@ func TestBuildContextLanguageFromDiscordLocale(t *testing.T) {
 	d.cfgRoot.General.Locale = "en"
 
 	ic := buildInteraction("99", "")
-	ic.Locale = discordgo.German
+	ic.Locale = discord.LocaleGerman
 
 	ctx, _ := d.buildContext(ic, "cmd.tracked")
 	if ctx.Language != "de" {
-		t.Errorf("language=%q, want de (mapped from discordgo.German)", ctx.Language)
+		t.Errorf("language=%q, want de (mapped from discord.LocaleGerman)", ctx.Language)
 	}
 }
 
@@ -140,14 +139,14 @@ func TestBuildContextNonAdminUser(t *testing.T) {
 }
 
 func TestBuildContextAdminInDMSafe(t *testing.T) {
-	// Regression: ic.Member is nil in DMs. Admin lookup must not panic.
+	// Regression: there is no member data in DMs. Admin lookup must not panic.
 	d := dispatcherWithFakeHumans(t, nil)
 	d.cfgRoot.Discord.Admins = []string{"42"}
 
 	ic := buildInteraction("42", "dm-chan")
 	// Confirm Member is unset (DM-style).
-	if ic.Member != nil {
-		t.Fatal("test setup: expected Member to be nil for DM interaction")
+	if ic.Member {
+		t.Fatal("test setup: expected no member data for DM interaction")
 	}
 
 	ctx, err := d.buildContext(ic, "cmd.tracked")
@@ -179,7 +178,7 @@ func TestBuildContextLanguageHumanBeatsDiscordLocale(t *testing.T) {
 	d.cfgRoot.General.Locale = "en"
 
 	ic := buildInteraction("42", "")
-	ic.Locale = discordgo.French // would map to "fr" if human had no language
+	ic.Locale = discord.LocaleFrench // would map to "fr" if human had no language
 
 	ctx, _ := d.buildContext(ic, "cmd.tracked")
 	if ctx.Language != "de" {
@@ -193,7 +192,7 @@ func TestBuildContextLanguageUnmappedDiscordLocaleFallsThrough(t *testing.T) {
 	d.cfgRoot.General.Locale = "fr"
 
 	ic := buildInteraction("99", "")
-	ic.Locale = discordgo.Bulgarian // not in discordLocaleToPoracle
+	ic.Locale = discord.LocaleBulgarian // not in discordLocaleToPoracle
 
 	ctx, _ := d.buildContext(ic, "cmd.tracked")
 	if ctx.Language != "fr" {
@@ -235,5 +234,53 @@ func TestBuildContextNoAreaNoLocationWhenUnset(t *testing.T) {
 	}
 	if ctx.HasLocation {
 		t.Error("HasLocation=true on a human with no lat/lon")
+	}
+}
+
+// TestCallerFrom_Guild reads a guild interaction as Discord sends it: the
+// user comes from the member, with the member's roles.
+func TestCallerFrom_Guild(t *testing.T) {
+	var i discord.ApplicationCommandInteraction
+	payload := `{"id":"1","application_id":"2","type":2,"token":"tok","guild_id":"10",
+		"channel":{"id":"20","type":0,"guild_id":"10"},"channel_id":"20","locale":"de",
+		"member":{"user":{"id":"30","username":"alice"},"roles":["40","41"],"permissions":"1024"},
+		"data":{"id":"9","name":"version","type":1}}`
+	if err := json.Unmarshal([]byte(payload), &i); err != nil {
+		t.Fatal(err)
+	}
+	c := callerFrom(i)
+	want := caller{ChannelID: "20", GuildID: "10", UserID: "30", UserName: "alice", Locale: discord.LocaleGerman,
+		Member: true, MemberRoles: []string{"40", "41"}}
+	if !reflect.DeepEqual(c, want) {
+		t.Errorf("caller = %+v\nwant   %+v", c, want)
+	}
+}
+
+// TestCallerFrom_DM reads a DM interaction: the user field, no member data.
+func TestCallerFrom_DM(t *testing.T) {
+	var i discord.ApplicationCommandInteraction
+	payload := `{"id":"1","application_id":"2","type":2,"token":"tok",
+		"channel":{"id":"21","type":1},"channel_id":"21","locale":"en-US",
+		"user":{"id":"31","username":"bob"},
+		"data":{"id":"9","name":"version","type":1}}`
+	if err := json.Unmarshal([]byte(payload), &i); err != nil {
+		t.Fatal(err)
+	}
+	c := callerFrom(i)
+	want := caller{ChannelID: "21", UserID: "31", UserName: "bob", Locale: discord.LocaleEnglishUS}
+	if !reflect.DeepEqual(c, want) {
+		t.Errorf("caller = %+v\nwant   %+v", c, want)
+	}
+}
+
+// An interaction with neither user nor member yields an empty user instead
+// of a panic.
+func TestCallerFrom_NoUser(t *testing.T) {
+	var i discord.ApplicationCommandInteraction
+	if err := json.Unmarshal([]byte(`{"id":"1","type":2,"data":{"id":"9","name":"version","type":1}}`), &i); err != nil {
+		t.Fatal(err)
+	}
+	if c := callerFrom(i); c.UserID != "" || c.ChannelID != "" {
+		t.Errorf("caller = %+v, want empty", c)
 	}
 }

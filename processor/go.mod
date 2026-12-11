@@ -5,8 +5,12 @@ go 1.27.4
 require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/akrylysov/pogreb v0.10.2
-	github.com/bwmarrin/discordgo v0.29.0
 	github.com/danielgtaylor/huma/v2 v2.41.0
+	// Pinned to master 84243699 (post-v0.20.0): needs gateway fixes #538, #676,
+	// #680 and #686 and the REST rate-limiter race fix #688 (our issue #687),
+	// none of which are in a tagged release yet.
+	github.com/disgoorg/disgo v0.20.1-0.20261210004541-84243699e5ef
+	github.com/disgoorg/snowflake/v2 v2.0.3
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-sql-driver/mysql v1.10.2
 	github.com/go-telegram/bot v1.30.0
@@ -39,6 +43,9 @@ require (
 	github.com/bytedance/sonic/loader v0.5.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cloudwego/base64x v0.1.7 // indirect
+	github.com/disgoorg/godave v0.3.0 // indirect
+	github.com/disgoorg/json/v2 v2.0.0 // indirect
+	github.com/disgoorg/omit v1.0.0 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.16 // indirect
 	github.com/gin-contrib/sse v1.2.1 // indirect
 	github.com/go-playground/locales v0.14.2 // indirect
@@ -47,6 +54,7 @@ require (
 	github.com/goccy/go-json v0.12.0 // indirect
 	github.com/goccy/go-yaml v1.19.2 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
+	github.com/klauspost/compress v1.20.4 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.2 // indirect
 	github.com/leodido/go-urn v1.5.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
@@ -60,6 +68,7 @@ require (
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/quic-go/quic-go v0.65.0 // indirect
 	github.com/ringsaturn/tzf-dist v0.0.2026-f // indirect
+	github.com/sasha-s/go-csync v0.0.0-20240107134140-fcbab37b09ad // indirect
 	github.com/tidwall/geoindex v1.7.0 // indirect
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
 	github.com/ugorji/go/codec v1.3.2 // indirect
@@ -74,7 +83,3 @@ require (
 )
 
 replace github.com/mailgun/raymond/v2 => github.com/jfberry/raymond/v2 v2.0.49-0.20261020101040-3ed90f20eba2
-
-// Fork of the unmaintained discordgo with fixes we need (unknown component
-// types, upstream #1683 / PR #1725). Remove when the disgo port lands.
-replace github.com/bwmarrin/discordgo => github.com/jfberry/discordgo v0.29.1-poracle.1

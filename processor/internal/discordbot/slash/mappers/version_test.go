@@ -1,9 +1,13 @@
 package mappers
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
+)
 
 func TestVersionMapper(t *testing.T) {
-	tokens, err := Version(nil)
+	tokens, err := Version(slashopt.Invocation{})
 	if err != nil {
 		t.Fatal(err)
 	}

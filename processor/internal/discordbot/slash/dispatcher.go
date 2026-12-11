@@ -3,17 +3,21 @@ package slash
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/events"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/config"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/disgoutil"
 	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/autocomplete"
 	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/autocomplete/listers"
 	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/mappers"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 	"github.com/pokemon/poracleng/processor/internal/discordroles"
 	"github.com/pokemon/poracleng/processor/internal/i18n"
 	"github.com/pokemon/poracleng/processor/internal/store"
@@ -34,13 +38,14 @@ type Config struct {
 
 type Dispatcher struct {
 	cfg         Config
-	session     *discordgo.Session // set by Attach()
-	appID       string             // set after session.Open()
+	roles       discordroles.Client // set by Attach()
+	rest        rest.Rest           // set by Attach(); registration, interaction follow-ups, DMs, the DM log
+	appID       string              // set once the gateway is open
 	deps        *bot.BotDeps
 	registry    *bot.Registry
 	bundle      *i18n.Bundle
 	cfgRoot     *config.Config
-	commandsAPI commandsAPI // test seam; nil = use session
+	commandsAPI commandsAPI // test seam; nil = use rest
 
 	// nameToKey maps the *registered* slash command name (English by default,
 	// or operator-renamed via slash.cmd.<short>) back to the canonical
@@ -82,8 +87,9 @@ func NewDispatcher(cfg Config) *Dispatcher {
 }
 
 // SetAppID stores the application ID used by SyncCommands. Called by the
-// discordbot wrapper after session.Open() resolves the bot's own user ID,
-// which doubles as the Discord application ID for slash registration.
+// discordbot wrapper once the gateway client is built (the ID is decoded from
+// the token) and before the gateway opens, so interaction handlers never see
+// the write.
 func (d *Dispatcher) SetAppID(id string) {
 	if d == nil {
 		return
@@ -91,8 +97,17 @@ func (d *Dispatcher) SetAppID(id string) {
 	d.appID = id
 }
 
-func (d *Dispatcher) Attach(s *discordgo.Session, deps *bot.BotDeps, registry *bot.Registry, bundle *i18n.Bundle, cfg *config.Config) {
-	d.session = s
+// AppID returns the application ID set by SetAppID ("" when unset).
+func (d *Dispatcher) AppID() string {
+	if d == nil {
+		return ""
+	}
+	return d.appID
+}
+
+func (d *Dispatcher) Attach(roles discordroles.Client, restClient rest.Rest, deps *bot.BotDeps, registry *bot.Registry, bundle *i18n.Bundle, cfg *config.Config) {
+	d.roles = roles
+	d.rest = restClient
 	d.deps = deps
 	d.registry = registry
 	d.bundle = bundle
@@ -144,21 +159,43 @@ func (d *Dispatcher) resolveCommandKey(slashName string) string {
 //  6. command_security check
 //  7. Map options to tokens
 //  8. Run command, send replies
-func (d *Dispatcher) HandleCommand(s *discordgo.Session, ic *discordgo.InteractionCreate) {
-	if d == nil || ic == nil {
+func (d *Dispatcher) HandleCommand(e *events.ApplicationCommandInteractionCreate) {
+	if d == nil || e == nil || e.Respond == nil {
 		return
 	}
+	data, ok := e.Data.(discord.SlashCommandInteractionData)
+	if !ok {
+		// User and message context-menu commands: Poracle registers none.
+		return
+	}
+	i := e.ApplicationCommandInteraction
+	d.handleCommand(d.responderFor(e.Respond, i), callerFrom(i), invocationFromDisgo(data))
+}
 
+// responderFor builds the responder for one interaction.
+func (d *Dispatcher) responderFor(respond events.InteractionResponderFunc, i discord.Interaction) responder {
+	r := eventResponder{respond: respond, appID: i.ApplicationID(), token: i.Token()}
+	if d.rest != nil {
+		r.api = d.rest
+	}
+	return r
+}
+
+// dmClient is the REST client for Reply.IsDM sends, nil when unset.
+func (d *Dispatcher) dmClient() dmAPI {
+	if d.rest == nil {
+		return nil
+	}
+	return d.rest
+}
+
+// handleCommand is HandleCommand after the interaction has been read.
+func (d *Dispatcher) handleCommand(r responder, c caller, inv slashopt.Invocation) {
 	// 1. Defer ephemerally. ALL slash responses are ephemeral; Reply.IsDM=true
 	//    later triggers an additional persistent DM via Send().
-	if s != nil {
-		if err := s.InteractionRespond(ic.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseDeferredChannelMessageWithSource,
-			Data: &discordgo.InteractionResponseData{Flags: discordgo.MessageFlagsEphemeral},
-		}); err != nil {
-			log.WithError(err).Warn("slash: failed to defer interaction")
-			return
-		}
+	if err := r.deferEphemeral(); err != nil {
+		log.WithError(err).Warn("slash: failed to defer interaction")
+		return
 	}
 
 	// Log every slash invocation (DM or channel) to the configured
@@ -167,31 +204,31 @@ func (d *Dispatcher) HandleCommand(s *discordgo.Session, ic *discordgo.Interacti
 	// of view — the audit log is the only place they show up. Logged
 	// unconditionally (before any auth/registration check) so even
 	// rejected attempts show up; that's the audit signal admins want.
-	d.logInvocation(s, ic)
+	d.logInvocation(c, inv)
 
 	// 2. Resolve invoked name. May be the operator-renamed/i18n variant.
-	invoked := ic.ApplicationCommandData().Name
+	invoked := inv.Command
 	cmdKey := d.resolveCommandKey(invoked)
 	if cmdKey == "" {
-		d.respondError(s, ic, "🛑 Unknown command.")
+		d.respondError(r, "🛑 Unknown command.")
 		return
 	}
 	if d.registry == nil || d.registry.Lookup(cmdKey) == nil {
-		d.respondError(s, ic, "🛑 Command not implemented.")
+		d.respondError(r, "🛑 Command not implemented.")
 		return
 	}
 	canon := canonShortName(cmdKey)
 
 	// 3. Disabled-command check (shared text+slash mechanism).
 	if d.cfgRoot != nil && bot.IsCommandDisabled(d.cfgRoot.General.DisabledCommands, cmdKey) {
-		d.respondError(s, ic, "🛑 This command is disabled by the operator.")
+		d.respondError(r, "🛑 This command is disabled by the operator.")
 		return
 	}
 
 	// 4. Build context.
-	ctx, err := d.buildContext(ic, cmdKey)
+	ctx, err := d.buildContext(c, cmdKey)
 	if err != nil {
-		d.respondError(s, ic, fmt.Sprintf("🛑 %s", err.Error()))
+		d.respondError(r, fmt.Sprintf("🛑 %s", err.Error()))
 		return
 	}
 
@@ -203,14 +240,14 @@ func (d *Dispatcher) HandleCommand(s *discordgo.Session, ic *discordgo.Interacti
 	// avoid a second store lookup here.
 	if !commandsSkippingRegistration[cmdKey] {
 		if d.deps != nil && d.deps.Humans != nil && !ctx.IsRegistered {
-			d.respondError(s, ic, registrationErrorText(d.cfgRoot, d.bundle, ctx.Language, ic.GuildID))
+			d.respondError(r, registrationErrorText(d.cfgRoot, d.bundle, ctx.Language, c.GuildID))
 			return
 		}
 	}
 
 	// 6. command_security check (text+slash shared config).
-	if !d.commandAllowed(ic, cmdKey, ctx.IsAdmin) {
-		d.respondError(s, ic, fmt.Sprintf("🛑 You don't have permission to run /%s.", invoked))
+	if !d.commandAllowed(c, cmdKey, ctx.IsAdmin) {
+		d.respondError(r, fmt.Sprintf("🛑 You don't have permission to run /%s.", invoked))
 		return
 	}
 
@@ -218,12 +255,12 @@ func (d *Dispatcher) HandleCommand(s *discordgo.Session, ic *discordgo.Interacti
 	var tokens []string
 	mapperFn := mappers.Lookup(canon)
 	if mapperFn == nil {
-		d.respondError(s, ic, "🛑 Command not implemented.")
+		d.respondError(r, "🛑 Command not implemented.")
 		return
 	}
-	tokens, err = mapperFn(ic.ApplicationCommandData().Options)
+	tokens, err = mapperFn(inv)
 	if err != nil {
-		d.respondError(s, ic, formatMapperError(err, ctx.Language, d.bundle))
+		d.respondError(r, formatMapperError(err, ctx.Language, d.bundle))
 		return
 	}
 
@@ -233,13 +270,13 @@ func (d *Dispatcher) HandleCommand(s *discordgo.Session, ic *discordgo.Interacti
 	// id:N"). The mapper emits the right token grammar for each branch.
 	runKey := cmdKey
 	if canon == "untrack" {
-		if sub := subCommandName(ic); sub != "" && sub != "pokemon" {
+		if sub := inv.Sub; sub != "" && sub != "pokemon" {
 			runKey = "cmd." + sub
 		}
 	}
 	cmd := d.registry.Lookup(runKey)
 	if cmd == nil {
-		d.respondError(s, ic, "🛑 Command not implemented.")
+		d.respondError(r, "🛑 Command not implemented.")
 		return
 	}
 	replies := bot.RunLocked(cmd, ctx, tokens)
@@ -249,7 +286,7 @@ func (d *Dispatcher) HandleCommand(s *discordgo.Session, ic *discordgo.Interacti
 		tr := d.bundle.For(ctx.Language)
 		replies = bot.ApplyMaintenanceSuffix(replies, d.deps.Dispatcher, tr.T("cmd.maintenance.active_suffix"))
 	}
-	if err := Send(s, ic, replies); err != nil {
+	if err := Send(r, d.dmClient(), c.UserID, replies); err != nil {
 		log.WithError(err).Warnf("slash: failed to send replies for /%s", invoked)
 	}
 }
@@ -270,26 +307,26 @@ func (d *Dispatcher) HandleCommand(s *discordgo.Session, ic *discordgo.Interacti
 //     UserStateLister.
 //  5. Respond with the choice list (always emit a response — empty
 //     choices is still a valid autocomplete reply).
-func (d *Dispatcher) HandleAutocomplete(s *discordgo.Session, ic *discordgo.InteractionCreate) {
-	if d == nil || ic == nil {
+func (d *Dispatcher) HandleAutocomplete(e *events.AutocompleteInteractionCreate) {
+	if d == nil || e == nil || e.Respond == nil {
 		return
 	}
+	i := e.AutocompleteInteraction
+	d.handleAutocomplete(d.responderFor(e.Respond, i), callerFrom(i), invocationFromDisgoAutocomplete(e.Data))
+}
 
-	data := ic.ApplicationCommandData()
-	focused := focusedOption(data.Options)
-	if focused == nil {
+// handleAutocomplete is HandleAutocomplete after the interaction has been read.
+func (d *Dispatcher) handleAutocomplete(r responder, c caller, inv slashopt.Invocation) {
+	if inv.Focused == "" {
 		return
 	}
-
-	cmdName := data.Name
-	optName := focused.Name
-	focusedValue := focusedStringValue(focused)
+	cmdName := inv.Command
 
 	// Resolve user language for localized labels. Autocomplete only needs
 	// language + the "registered?" bit, so the lightweight GetLite is enough
 	// here — buildContext (the dispatch path) takes the heavier Get because
 	// commands like /tracked also need HasArea / HasLocation.
-	userID := interactionUserID(ic)
+	userID := c.UserID
 	var human *store.HumanLite
 	if d.deps != nil && d.deps.Humans != nil && userID != "" {
 		human, _ = d.deps.Humans.GetLite(userID)
@@ -298,7 +335,7 @@ func (d *Dispatcher) HandleAutocomplete(s *discordgo.Session, ic *discordgo.Inte
 	if human != nil {
 		humanLang = human.Language
 	}
-	userLang := d.resolveLanguage(ic, humanLang)
+	userLang := d.resolveLanguage(c, humanLang)
 
 	// Resolve cmdKey from invoked name to check skip-registration list.
 	cmdKey := d.resolveCommandKey(cmdName)
@@ -306,18 +343,20 @@ func (d *Dispatcher) HandleAutocomplete(s *discordgo.Session, ic *discordgo.Inte
 	// Unregistered user → return empty choices (don't mislead with active
 	// suggestions they can't actually submit successfully).
 	if human == nil && !commandsSkippingRegistration[cmdKey] {
-		respondAutocomplete(s, ic, nil)
+		respondAutocomplete(r, nil)
 		return
 	}
 
-	choices := d.routeAutocomplete(cmdName, optName, focusedValue, userLang, ic)
-	respondAutocomplete(s, ic, choices)
+	choices := d.routeAutocomplete(inv, userID, userLang)
+	respondAutocomplete(r, choicesToDisgo(choices))
 }
 
 // routeAutocomplete dispatches by (command, option) tuple. The plan's
 // tracking option lives under an /untrack sub-command whose name IS the
-// tracking subtype, so we walk the option tree to find it.
-func (d *Dispatcher) routeAutocomplete(cmd, opt, focused, userLang string, ic *discordgo.InteractionCreate) []*discordgo.ApplicationCommandOptionChoice {
+// tracking subtype; the converter surfaces it as inv.Sub.
+func (d *Dispatcher) routeAutocomplete(inv slashopt.Invocation, userID, userLang string) []autocomplete.Choice {
+	cmd, opt := inv.Command, inv.Focused
+	focused := inv.Options[inv.Focused].Str
 	switch {
 	// /maxbattle pokemon — empty focused boosts currently-active max
 	// battle bosses (recorded by the maxbattle webhook handler).
@@ -353,7 +392,7 @@ func (d *Dispatcher) routeAutocomplete(cmd, opt, focused, userLang string, ic *d
 	case opt == "costume" && cmd == "raid":
 		base := autocomplete.Costume(context.Background(), d.deps, focused, userLang)
 		if focused == "" && d.deps != nil && d.deps.RecentActivity != nil {
-			if pid := autocomplete.ResolvePokemonID(d.deps, siblingOptionString(ic, "boss")); pid > 0 {
+			if pid := autocomplete.ResolvePokemonID(d.deps, inv.String("boss")); pid > 0 {
 				base = autocomplete.PrependRecentCostumes(base, d.deps, d.deps.RecentActivity.RecentRaidCostumes(pid), userLang)
 			}
 		}
@@ -364,9 +403,9 @@ func (d *Dispatcher) routeAutocomplete(cmd, opt, focused, userLang string, ic *d
 	// top via the raid-specific RecentRaidForms bucket (not the spawn
 	// RecentForms bucket).
 	case opt == "form" && cmd == "raid":
-		base := autocomplete.Form(context.Background(), d.deps, siblingOptionString(ic, "boss"), focused, userLang)
+		base := autocomplete.Form(context.Background(), d.deps, inv.String("boss"), focused, userLang)
 		if focused == "" && d.deps != nil && d.deps.RecentActivity != nil {
-			if pid := autocomplete.ResolvePokemonID(d.deps, siblingOptionString(ic, "boss")); pid > 0 {
+			if pid := autocomplete.ResolvePokemonID(d.deps, inv.String("boss")); pid > 0 {
 				base = autocomplete.PrependRecentForms(base, d.deps, d.deps.RecentActivity.RecentRaidForms(pid), userLang)
 			}
 		}
@@ -377,34 +416,34 @@ func (d *Dispatcher) routeAutocomplete(cmd, opt, focused, userLang string, ic *d
 	// always declared Autocomplete:true, but without a route here Discord
 	// got an empty response and showed "no options" forever.
 	case opt == "topic" && cmd == "help":
-		return autocomplete.HelpTopic(d.deps, focused, "discord", d.isAdmin(interactionUserID(ic)))
+		return autocomplete.HelpTopic(d.deps, focused, "discord", d.isAdmin(userID))
 	case opt == "tracking" && cmd == "untrack":
-		subtype := subCommandName(ic)
-		return d.userstateAutocomplete(ic, "tracking", subtype, focused)
+		subtype := inv.Sub
+		return d.userstateAutocomplete(userID, "tracking", subtype, focused)
 	// /area add offers what the user could still add (available minus
 	// already-selected); /area remove offers what they currently have.
 	// Both options hold a comma-separated list, so picks compose.
 	case opt == "area" && cmd == "area":
 		lister := "areas"
-		if subCommandName(ic) == "add" {
+		if inv.Sub == "add" {
 			lister = "areas_addable"
 		}
-		return d.userstateAutocompleteMulti(ic, lister, focused)
+		return d.userstateAutocompleteMulti(userID, lister, focused)
 	case opt == "area":
-		return d.userstateAutocomplete(ic, "areas", "", focused)
+		return d.userstateAutocomplete(userID, "areas", "", focused)
 	case opt == "name" && cmd == "profile":
-		return d.userstateAutocomplete(ic, "profiles", "", focused)
+		return d.userstateAutocomplete(userID, "profiles", "", focused)
 	// /profile copyto target — pick another profile of the same user.
 	// Reuses the same profiles lister as `name`; the sub-command name
 	// (copyto) selects the option name (profile), not a different list,
 	// and is passed as the subtype so the lister omits the current profile.
 	case opt == "profile" && cmd == "profile":
-		return d.userstateAutocomplete(ic, "profiles", subCommandName(ic), focused)
+		return d.userstateAutocomplete(userID, "profiles", inv.Sub, focused)
 	// /location show name and /location remove name — autocomplete from
 	// the user's saved named locations. Both sub-commands use the same
 	// option name ("name"), so a single (opt, cmd) pair covers both.
 	case opt == "name" && cmd == "location":
-		return d.userstateAutocomplete(ic, "locations", "", focused)
+		return d.userstateAutocomplete(userID, "locations", "", focused)
 	// /quest reward-type options. Item is its own translated lookup;
 	// candy and mega_energy are pokemon-keyed (the reward IS for a
 	// specific species), so they reuse the pokemon autocomplete.
@@ -447,7 +486,7 @@ func (d *Dispatcher) routeAutocomplete(cmd, opt, focused, userLang string, ic *d
 	// forms recently seen on that pokemon (RecentActivity.RecentForms) to
 	// the top of the list.
 	case opt == "form" && cmd == "track":
-		pokemonValue := siblingOptionString(ic, "pokemon")
+		pokemonValue := inv.String("pokemon")
 		base := autocomplete.Form(context.Background(), d.deps, pokemonValue, focused, userLang)
 		if focused == "" && d.deps != nil && d.deps.RecentActivity != nil {
 			if pid := autocomplete.ResolvePokemonID(d.deps, pokemonValue); pid > 0 {
@@ -462,7 +501,7 @@ func (d *Dispatcher) routeAutocomplete(cmd, opt, focused, userLang string, ic *d
 	case opt == "costume" && cmd == "track":
 		base := autocomplete.Costume(context.Background(), d.deps, focused, userLang)
 		if focused == "" && d.deps != nil && d.deps.RecentActivity != nil {
-			if pid := autocomplete.ResolvePokemonID(d.deps, siblingOptionString(ic, "pokemon")); pid > 0 {
+			if pid := autocomplete.ResolvePokemonID(d.deps, inv.String("pokemon")); pid > 0 {
 				base = autocomplete.PrependRecentCostumes(base, d.deps, d.deps.RecentActivity.RecentCostumes(pid), userLang)
 			}
 		}
@@ -471,14 +510,14 @@ func (d *Dispatcher) routeAutocomplete(cmd, opt, focused, userLang string, ic *d
 	// Used by the `location` option on all 10 tracker commands so a user can
 	// pick a saved location by name rather than typing coordinates.
 	case opt == "location" && isTrackerCommand(cmd):
-		return d.userstateAutocomplete(ic, "locations", "", focused)
+		return d.userstateAutocomplete(userID, "locations", "", focused)
 	// Tracker areas: autocomplete from every area available to the user,
 	// not just the ones they have selected — `areas:` overrides the rule's
 	// areas outright, and parseOverride validates it against the available
 	// set. The option holds a comma-separated list, so the multi variant
 	// composes each pick onto what the user has already typed.
 	case opt == "areas" && isTrackerCommand(cmd):
-		return d.userstateAutocompleteMulti(ic, "areas_available", focused)
+		return d.userstateAutocompleteMulti(userID, "areas_available", focused)
 	}
 	return nil
 }
@@ -495,33 +534,12 @@ func isTrackerCommand(cmd string) bool {
 	return false
 }
 
-// siblingOptionString returns the StringValue of the given top-level
-// option name on the interaction's command data, or "" if the option is
-// absent or not string-typed. Cascading autocompletes (e.g. /track form
-// reading the chosen pokemon) use this to read peers without rebuilding
-// the parser.
-func siblingOptionString(ic *discordgo.InteractionCreate, name string) string {
-	if ic == nil {
-		return ""
-	}
-	for _, o := range ic.ApplicationCommandData().Options {
-		if o == nil || o.Name != name {
-			continue
-		}
-		if o.Type != discordgo.ApplicationCommandOptionString {
-			return ""
-		}
-		return o.StringValue()
-	}
-	return ""
-}
-
 // userstateAutocomplete looks up a lister by name and runs it with the
 // invoking user's ID. Returns nil when the registry has no such lister or
 // the lister errors — autocomplete shouldn't surface infrastructure errors
 // to the end user, so we degrade silently to "no suggestions".
-func (d *Dispatcher) userstateAutocomplete(ic *discordgo.InteractionCreate, listerName, subtype, focused string) []*discordgo.ApplicationCommandOptionChoice {
-	out, ok := d.listerChoices(ic, listerName, subtype, focused)
+func (d *Dispatcher) userstateAutocomplete(userID, listerName, subtype, focused string) []autocomplete.Choice {
+	out, ok := d.listerChoices(userID, listerName, subtype, focused)
 	if !ok {
 		return nil
 	}
@@ -535,9 +553,9 @@ func (d *Dispatcher) userstateAutocomplete(ic *discordgo.InteractionCreate, list
 //
 // The lister sees only the segment being typed, not the whole field, so
 // any lister that filters on hint.Focused behaves the same either way.
-func (d *Dispatcher) userstateAutocompleteMulti(ic *discordgo.InteractionCreate, listerName, focused string) []*discordgo.ApplicationCommandOptionChoice {
+func (d *Dispatcher) userstateAutocompleteMulti(userID, listerName, focused string) []autocomplete.Choice {
 	_, typing := autocomplete.SplitLastSegment(focused)
-	out, ok := d.listerChoices(ic, listerName, "", typing)
+	out, ok := d.listerChoices(userID, listerName, "", typing)
 	if !ok {
 		return nil
 	}
@@ -548,7 +566,7 @@ func (d *Dispatcher) userstateAutocompleteMulti(ic *discordgo.InteractionCreate,
 // user. ok is false when the registry has no such lister or the lister
 // errored — autocomplete shouldn't surface infrastructure errors to the
 // end user, so callers degrade silently to "no suggestions".
-func (d *Dispatcher) listerChoices(ic *discordgo.InteractionCreate, listerName, subtype, focused string) ([]autocomplete.Choice, bool) {
+func (d *Dispatcher) listerChoices(userID, listerName, subtype, focused string) ([]autocomplete.Choice, bool) {
 	if d.autocompleteRegistry == nil {
 		return nil, false
 	}
@@ -556,7 +574,6 @@ func (d *Dispatcher) listerChoices(ic *discordgo.InteractionCreate, listerName, 
 	if lister == nil {
 		return nil, false
 	}
-	userID := interactionUserID(ic)
 	out, err := lister(context.Background(), d.deps, userID, autocomplete.UserStateHint{
 		Subtype: subtype,
 		Focused: focused,
@@ -566,70 +583,6 @@ func (d *Dispatcher) listerChoices(ic *discordgo.InteractionCreate, listerName, 
 		return nil, false
 	}
 	return out, true
-}
-
-// focusedOption returns the option flagged Focused=true. Walks into
-// sub-command options because Discord nests an autocomplete option inside
-// the chosen sub-command (e.g. /untrack raid <tracking> → top-level
-// option "raid" has Focused=false; its Options child "tracking" has
-// Focused=true).
-func focusedOption(opts []*discordgo.ApplicationCommandInteractionDataOption) *discordgo.ApplicationCommandInteractionDataOption {
-	for _, o := range opts {
-		if o == nil {
-			continue
-		}
-		if o.Focused {
-			return o
-		}
-		if len(o.Options) > 0 {
-			if sub := focusedOption(o.Options); sub != nil {
-				return sub
-			}
-		}
-	}
-	return nil
-}
-
-// focusedStringValue extracts the focused option's typed value as a string.
-// discordgo's StringValue panics when the option type isn't String, so we
-// guard against that path — autocomplete focused options are nearly always
-// strings, but a defensive read avoids tripping over a misregistered option.
-func focusedStringValue(opt *discordgo.ApplicationCommandInteractionDataOption) string {
-	if opt == nil {
-		return ""
-	}
-	if opt.Type != discordgo.ApplicationCommandOptionString {
-		if s, ok := opt.Value.(string); ok {
-			return s
-		}
-		return ""
-	}
-	if s, ok := opt.Value.(string); ok {
-		return s
-	}
-	return ""
-}
-
-// subCommandName walks the top-level interaction options and returns the
-// chosen sub-command's name, or "" when the command has no sub-command
-// layer (callers treat that as "no hint"). For /untrack the sub-command
-// name IS the tracking subtype ("raid", "egg", ...); for /area it is the
-// verb ("add", "remove", ...). Discord sends the canonical (default) name
-// here even when the user sees a localized one, so callers can compare
-// against the English names used in the definitions.
-func subCommandName(ic *discordgo.InteractionCreate) string {
-	if ic == nil || ic.Interaction == nil {
-		return ""
-	}
-	for _, o := range ic.ApplicationCommandData().Options {
-		if o == nil {
-			continue
-		}
-		if o.Type == discordgo.ApplicationCommandOptionSubCommand {
-			return o.Name
-		}
-	}
-	return ""
 }
 
 // dtsTypeFor maps a slash command name to the DTS template type used by
@@ -663,14 +616,29 @@ func dtsTypeFor(cmd string) string {
 // Nil choices is a valid Discord autocomplete reply ("no suggestions"); we
 // pass it through unchanged so a legitimately empty result doesn't trigger
 // retries.
-func respondAutocomplete(s *discordgo.Session, ic *discordgo.InteractionCreate, choices []*discordgo.ApplicationCommandOptionChoice) {
-	if s == nil || ic == nil || ic.Interaction == nil {
+func respondAutocomplete(r responder, choices []discord.AutocompleteChoice) {
+	if r == nil {
 		return
 	}
-	_ = s.InteractionRespond(ic.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionApplicationCommandAutocompleteResult,
-		Data: &discordgo.InteractionResponseData{Choices: choices},
-	})
+	if choices == nil {
+		// Discord requires the choices key; an empty list means "no
+		// suggestions".
+		choices = []discord.AutocompleteChoice{}
+	}
+	_ = r.autocomplete(choices)
+}
+
+// choicesToDisgo converts Poracle autocomplete choices into disgo string
+// choices. nil stays nil.
+func choicesToDisgo(in []autocomplete.Choice) []discord.AutocompleteChoice {
+	if in == nil {
+		return nil
+	}
+	out := make([]discord.AutocompleteChoice, len(in))
+	for i, c := range in {
+		out[i] = discord.AutocompleteChoiceString{Name: c.Label, Value: c.Value}
+	}
+	return out
 }
 
 // commandAllowed checks command_security for the invoking user.
@@ -680,36 +648,35 @@ func respondAutocomplete(s *discordgo.Session, ic *discordgo.InteractionCreate, 
 // (commandSecurityName returns "") trivially passes; a command with an entry
 // requires the user's ID or one of their guild roles to be in the allow list.
 //
-// In DM-style interactions Discord doesn't populate ic.Member, so the
+// In DM-style interactions Discord doesn't populate member data, so the
 // dispatcher falls back to unioning the user's roles across every
 // configured guild — same approach the text bot uses for !commands sent
 // from a DM. Without that, role-gated command_security silently blocks
 // DM slash invocations even when the user holds the right role.
-func (d *Dispatcher) commandAllowed(ic *discordgo.InteractionCreate, cmdKey string, isAdmin bool) bool {
+func (d *Dispatcher) commandAllowed(c caller, cmdKey string, isAdmin bool) bool {
 	if isAdmin {
 		return true
 	}
-	userID := interactionUserID(ic)
-	return bot.CommandAllowed(d.cfgRoot, "discord", cmdKey, userID, d.lookupRoles(ic, userID))
+	return bot.CommandAllowed(d.cfgRoot, "discord", cmdKey, c.UserID, d.lookupRoles(c, c.UserID))
 }
 
 // lookupRoles returns the role IDs to evaluate the user against. Two
 // code paths:
 //
-//   - Guild interaction (ic.Member non-nil): use ic.Member.Roles —
+//   - Guild interaction (member data present): use the member's roles —
 //     Discord already populated them in the interaction payload — plus
 //     the guild's @everyone role (see discordroles.MemberRoleIDs).
 //   - DM interaction: union the user's roles across every guild in
 //     cfg.Discord.Guilds via discordroles.GetUserRoleIDs. Mirrors the
 //     text bot's fetchRoles DM branch and PoracleJS's getUserRoles.
-func (d *Dispatcher) lookupRoles(ic *discordgo.InteractionCreate, userID string) []string {
-	if ic != nil && ic.Member != nil {
-		return discordroles.MemberRoleIDs(ic.GuildID, ic.Member.Roles)
+func (d *Dispatcher) lookupRoles(c caller, userID string) []string {
+	if c.Member {
+		return discordroles.MemberRoleIDs(c.GuildID, c.MemberRoles)
 	}
-	if d.session == nil || d.cfgRoot == nil || len(d.cfgRoot.Discord.Guilds) == 0 || userID == "" {
+	if d.roles == nil || d.cfgRoot == nil || len(d.cfgRoot.Discord.Guilds) == 0 || userID == "" {
 		return nil
 	}
-	roleIDs, err := discordroles.GetUserRoleIDs(d.session, d.cfgRoot.Discord.Guilds, userID)
+	roleIDs, err := discordroles.GetUserRoleIDs(d.roles, d.cfgRoot.Discord.Guilds, userID)
 	if err != nil {
 		return nil
 	}
@@ -717,19 +684,17 @@ func (d *Dispatcher) lookupRoles(ic *discordgo.InteractionCreate, userID string)
 }
 
 // respondError edits the deferred ephemeral reply with an error message. Falls
-// back to FollowupMessageCreate if the edit fails (e.g. the interaction has
+// back to an ephemeral follow-up if the edit fails (e.g. the interaction has
 // already been responded to).
-func (d *Dispatcher) respondError(s *discordgo.Session, ic *discordgo.InteractionCreate, msg string) {
-	if s == nil || ic == nil || ic.Interaction == nil {
+func (d *Dispatcher) respondError(r responder, msg string) {
+	if r == nil {
 		return
 	}
-	if _, err := s.InteractionResponseEdit(ic.Interaction, &discordgo.WebhookEdit{
-		Content: &msg,
-	}); err != nil {
+	if err := r.editOriginal(discord.MessageUpdate{Content: &msg}); err != nil {
 		log.WithError(err).Debug("slash: respondError edit failed; trying followup")
-		if _, ferr := s.FollowupMessageCreate(ic.Interaction, true, &discordgo.WebhookParams{
+		if ferr := r.followup(discord.MessageCreate{
 			Content: msg,
-			Flags:   discordgo.MessageFlagsEphemeral,
+			Flags:   discord.MessageFlagEphemeral,
 		}); ferr != nil {
 			log.WithError(ferr).Warn("slash: respondError followup also failed")
 		}
@@ -818,26 +783,26 @@ func formatMapperError(err error, lang string, bundle *i18n.Bundle) string {
 // the location since there's nowhere to link to.
 //
 // Send failures are logged at WARN and don't block the dispatch.
-func (d *Dispatcher) logInvocation(s *discordgo.Session, ic *discordgo.InteractionCreate) {
-	if s == nil || ic == nil {
+func (d *Dispatcher) logInvocation(c caller, inv slashopt.Invocation) {
+	if d.rest == nil {
 		return
 	}
 	if d.cfgRoot == nil || d.cfgRoot.Discord.DmLogChannelID == "" {
 		return
 	}
-	user := ic.User
-	if user == nil && ic.Member != nil {
-		user = ic.Member.User
+	if c.UserID == "" {
+		return
 	}
-	if user == nil {
+	logChannel, ok := disgoutil.ParseID(d.cfgRoot.Discord.DmLogChannelID)
+	if !ok {
 		return
 	}
 	source := "DM"
-	if ic.GuildID != "" {
-		source = fmt.Sprintf("<#%s>", ic.ChannelID)
+	if c.GuildID != "" {
+		source = fmt.Sprintf("<#%s>", c.ChannelID)
 	}
-	logMsg := fmt.Sprintf("Slash from %s (%s) in %s: %s", user.Username, user.ID, source, formatSlashInvocation(ic))
-	sent, err := s.ChannelMessageSend(d.cfgRoot.Discord.DmLogChannelID, logMsg)
+	logMsg := fmt.Sprintf("Slash from %s (%s) in %s: %s", c.UserName, c.UserID, source, formatInvocation(inv))
+	sent, err := d.rest.CreateMessage(logChannel, discord.MessageCreate{Content: logMsg})
 	if err != nil {
 		log.WithError(err).Warn("slash: failed to post invocation log entry")
 		return
@@ -846,40 +811,9 @@ func (d *Dispatcher) logInvocation(s *discordgo.Session, ic *discordgo.Interacti
 		return
 	}
 	delay := time.Duration(d.cfgRoot.Discord.DmLogChannelDeletionTime) * time.Minute
-	go func(channelID, messageID string) {
+	restClient := d.rest
+	go func(channelID, messageID snowflake.ID) {
 		time.Sleep(delay)
-		s.ChannelMessageDelete(channelID, messageID) //nolint:errcheck
-	}(d.cfgRoot.Discord.DmLogChannelID, sent.ID)
-}
-
-// formatSlashInvocation reconstructs the slash command the user typed,
-// e.g. "/info pokemon name:pikachu" or "/track pokemon:pikachu iv:90".
-// Walks Options recursively so sub-commands (Type 1) and sub-command
-// groups (Type 2) render as positional tokens, while value options
-// render as key:value.
-func formatSlashInvocation(ic *discordgo.InteractionCreate) string {
-	data := ic.ApplicationCommandData()
-	var sb strings.Builder
-	sb.WriteByte('/')
-	sb.WriteString(data.Name)
-	appendSlashOptions(&sb, data.Options)
-	return sb.String()
-}
-
-func appendSlashOptions(sb *strings.Builder, opts []*discordgo.ApplicationCommandInteractionDataOption) {
-	for _, opt := range opts {
-		if opt == nil {
-			continue
-		}
-		sb.WriteByte(' ')
-		switch opt.Type {
-		case discordgo.ApplicationCommandOptionSubCommand, discordgo.ApplicationCommandOptionSubCommandGroup:
-			sb.WriteString(opt.Name)
-			appendSlashOptions(sb, opt.Options)
-		default:
-			sb.WriteString(opt.Name)
-			sb.WriteByte(':')
-			fmt.Fprintf(sb, "%v", opt.Value)
-		}
-	}
+		_ = restClient.DeleteMessage(channelID, messageID)
+	}(logChannel, sent.ID)
 }
