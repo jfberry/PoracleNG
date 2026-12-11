@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -636,9 +637,10 @@ func (b *Bot) SyncOneRule(rule config.AutocreateRule, opts SyncRuleOptions) Sync
 		if !allowed {
 			res.Status = SyncStatusSafetyBlocked
 			res.Note = note
+			log.Warnf("autocreate sync %q: %s", rule.Name, note)
 		} else {
 			for _, name := range classified.orphans {
-				res.Removed = append(res.Removed, b.removeOrphanFence(&ruleState, name, opts))
+				res.Removed = append(res.Removed, b.removeOrphanFence(rule.Name, &ruleState, name, opts))
 			}
 		}
 	} else if len(classified.orphans) > 0 {
@@ -647,6 +649,7 @@ func (b *Bot) SyncOneRule(rule config.AutocreateRule, opts SyncRuleOptions) Sync
 			if !opts.Removals {
 				reason = "trigger did not request removals"
 			}
+			log.Infof("autocreate sync %q: fence %q is no longer in the geofence list — not removed (%s)", rule.Name, name, reason)
 			res.Removed = append(res.Removed, syncFenceLog{Fence: name, Reason: reason})
 		}
 	}
@@ -657,7 +660,7 @@ func (b *Bot) SyncOneRule(rule config.AutocreateRule, opts SyncRuleOptions) Sync
 	// path in the toReuse loop. Same gate as the rest:
 	// rule.RemoveMissing && opts.Removals, AND not safety-blocked.
 	if rule.RemoveMissing && opts.Removals && res.Status != SyncStatusSafetyBlocked {
-		res.Removed = append(res.Removed, b.removeEmptyManagedCategories(&ruleState, opts)...)
+		res.Removed = append(res.Removed, b.removeEmptyManagedCategories(rule.Name, &ruleState, opts)...)
 	}
 
 	// Persist updated cache (skip on dry run).
@@ -1003,7 +1006,7 @@ func applyRemovalSafety(cacheSize, orphanCount, maxPercent int, opts SyncRuleOpt
 // removeOrphanFence deletes all Poracle humans + Discord artefacts for one
 // orphaned fence and drops the fence from the rule's cache. Returns a
 // syncFenceLog describing what was done (or what would be done in dry-run).
-func (b *Bot) removeOrphanFence(state *autocreateRuleState, fenceName string, opts SyncRuleOptions) syncFenceLog {
+func (b *Bot) removeOrphanFence(ruleName string, state *autocreateRuleState, fenceName string, opts SyncRuleOptions) syncFenceLog {
 	entry := syncFenceLog{Fence: fenceName}
 
 	fs, ok := state.Fences[fenceName]
@@ -1031,10 +1034,18 @@ func (b *Bot) removeOrphanFence(state *autocreateRuleState, fenceName string, op
 	// reason so the operator knows the cascade had nothing to act on.
 	if fs.ChannelID == "" && len(fs.ThreadIDs) == 0 {
 		entry.Reason = "no live channel/thread IDs in cache (pruned by reconcile) — Discord side already gone, or bot lacks visibility"
-		if !opts.DryRun {
+		if opts.DryRun {
+			log.Infof("autocreate sync %q: [dry-run] would drop fence %q from cache: %s", ruleName, fenceName, entry.Reason)
+		} else {
 			delete(state.Fences, fenceName)
+			log.Infof("autocreate sync %q: dropped fence %q from cache: %s", ruleName, fenceName, entry.Reason)
 		}
 		return entry
+	}
+
+	if opts.DryRun {
+		log.Infof("autocreate sync %q: [dry-run] would remove fence %q (channel %s, %d thread(s))",
+			ruleName, fenceName, fs.ChannelID, len(entry.Threads))
 	}
 
 	if !opts.DryRun {
@@ -1079,6 +1090,15 @@ func (b *Bot) removeOrphanFence(state *autocreateRuleState, fenceName string, op
 			entry.Reason = "cascade had errors: " + strings.Join(msgs, "; ")
 		}
 
+		chIDs := slices.Sorted(maps.Keys(toDelete))
+		if len(allErrs) > 0 {
+			log.Warnf("autocreate sync %q: removed fence %q with errors (channels %s, %d thread(s)): %s",
+				ruleName, fenceName, strings.Join(chIDs, ", "), len(entry.Threads), entry.Reason)
+		} else {
+			log.Infof("autocreate sync %q: removed fence %q (channels %s, %d thread(s)) and its Poracle registrations",
+				ruleName, fenceName, strings.Join(chIDs, ", "), len(entry.Threads))
+		}
+
 		delete(state.Fences, fenceName)
 	}
 
@@ -1089,7 +1109,7 @@ func (b *Bot) removeOrphanFence(state *autocreateRuleState, fenceName string, op
 // has a live fence pointing at it. Returns one syncFenceLog per category
 // removed (using the category name as the Fence field and the category ID
 // as the Channel field for operator visibility). Skipped on dry-run.
-func (b *Bot) removeEmptyManagedCategories(state *autocreateRuleState, opts SyncRuleOptions) []syncFenceLog {
+func (b *Bot) removeEmptyManagedCategories(ruleName string, state *autocreateRuleState, opts SyncRuleOptions) []syncFenceLog {
 	if opts.DryRun || len(state.Categories) == 0 {
 		return nil
 	}
@@ -1111,7 +1131,9 @@ func (b *Bot) removeEmptyManagedCategories(state *autocreateRuleState, opts Sync
 		}
 		// Category has no surviving fences — delete it.
 		if err := b.deleteChannel(cat.ID); err != nil {
-			log.Warnf("autocreate sync: delete empty category %s (%s): %v", cat.Name, cat.ID, err)
+			log.Warnf("autocreate sync %q: delete empty category %s (%s): %v", ruleName, cat.Name, cat.ID, err)
+		} else {
+			log.Infof("autocreate sync %q: removed empty category %q (%s)", ruleName, cat.Name, cat.ID)
 		}
 		logs = append(logs, syncFenceLog{Fence: cat.Name, Channel: cat.ID, Reason: "empty category removed"})
 	}
