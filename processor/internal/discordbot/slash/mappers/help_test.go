@@ -3,11 +3,11 @@ package mappers
 import (
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 func TestHelpMapperEmpty(t *testing.T) {
-	tokens, err := Help(nil)
+	tokens, err := Help(slashopt.Invocation{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -17,14 +17,8 @@ func TestHelpMapperEmpty(t *testing.T) {
 }
 
 func TestHelpMapperWithTopic(t *testing.T) {
-	opts := []*discordgo.ApplicationCommandInteractionDataOption{
-		{
-			Name:  "topic",
-			Type:  discordgo.ApplicationCommandOptionString,
-			Value: "Track", // mixed case to verify lower-casing
-		},
-	}
-	tokens, err := Help(opts)
+	in := opts{sopt("topic", "Track")}.inv() //mixed case to verify lower-casing
+	tokens, err := Help(in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,14 +28,8 @@ func TestHelpMapperWithTopic(t *testing.T) {
 }
 
 func TestHelpMapperEmptyTopicString(t *testing.T) {
-	opts := []*discordgo.ApplicationCommandInteractionDataOption{
-		{
-			Name:  "topic",
-			Type:  discordgo.ApplicationCommandOptionString,
-			Value: "",
-		},
-	}
-	tokens, err := Help(opts)
+	in := opts{sopt("topic", "")}.inv()
+	tokens, err := Help(in)
 	if err != nil {
 		t.Fatal(err)
 	}

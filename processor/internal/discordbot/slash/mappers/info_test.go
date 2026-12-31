@@ -3,26 +3,20 @@ package mappers
 import (
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 func TestInfoMapperNoSubcommand(t *testing.T) {
-	_, err := Info(nil)
+	_, err := Info(slashopt.Invocation{})
 	if err == nil {
 		t.Fatal("expected error for /info with no sub-command")
 	}
 }
 
 func TestInfoMapperPokemon(t *testing.T) {
-	tokens, err := Info([]*discordgo.ApplicationCommandInteractionDataOption{
-		{
-			Type: discordgo.ApplicationCommandOptionSubCommand,
-			Name: "pokemon",
-			Options: []*discordgo.ApplicationCommandInteractionDataOption{
-				{Type: discordgo.ApplicationCommandOptionString, Name: "name", Value: "pikachu"},
-			},
-		},
-	})
+	tokens, err := Info(opts{
+		subopt("pokemon", sopt("name", "pikachu")),
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,18 +26,18 @@ func TestInfoMapperPokemon(t *testing.T) {
 }
 
 func TestInfoMapperPokemonMissingName(t *testing.T) {
-	_, err := Info([]*discordgo.ApplicationCommandInteractionDataOption{
-		{Type: discordgo.ApplicationCommandOptionSubCommand, Name: "pokemon"},
-	})
+	_, err := Info(opts{
+		subopt("pokemon"),
+	}.inv())
 	if err == nil {
 		t.Fatal("expected error for /info pokemon with no name")
 	}
 }
 
 func TestInfoMapperRarity(t *testing.T) {
-	tokens, err := Info([]*discordgo.ApplicationCommandInteractionDataOption{
-		{Type: discordgo.ApplicationCommandOptionSubCommand, Name: "rarity"},
-	})
+	tokens, err := Info(opts{
+		subopt("rarity"),
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,9 +47,9 @@ func TestInfoMapperRarity(t *testing.T) {
 }
 
 func TestInfoMapperShiny(t *testing.T) {
-	tokens, err := Info([]*discordgo.ApplicationCommandInteractionDataOption{
-		{Type: discordgo.ApplicationCommandOptionSubCommand, Name: "shiny"},
-	})
+	tokens, err := Info(opts{
+		subopt("shiny"),
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,9 +59,9 @@ func TestInfoMapperShiny(t *testing.T) {
 }
 
 func TestInfoMapperWeatherNoCoords(t *testing.T) {
-	tokens, err := Info([]*discordgo.ApplicationCommandInteractionDataOption{
-		{Type: discordgo.ApplicationCommandOptionSubCommand, Name: "weather"},
-	})
+	tokens, err := Info(opts{
+		subopt("weather"),
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,15 +71,9 @@ func TestInfoMapperWeatherNoCoords(t *testing.T) {
 }
 
 func TestInfoMapperWeatherWithCoords(t *testing.T) {
-	tokens, err := Info([]*discordgo.ApplicationCommandInteractionDataOption{
-		{
-			Type: discordgo.ApplicationCommandOptionSubCommand,
-			Name: "weather",
-			Options: []*discordgo.ApplicationCommandInteractionDataOption{
-				{Type: discordgo.ApplicationCommandOptionString, Name: "coords", Value: "51.5,-0.1"},
-			},
-		},
-	})
+	tokens, err := Info(opts{
+		subopt("weather", sopt("coords", "51.5,-0.1")),
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}

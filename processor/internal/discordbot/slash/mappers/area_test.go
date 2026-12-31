@@ -4,11 +4,11 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 func TestAreaMapperNoSubcommand(t *testing.T) {
-	_, err := Area(nil)
+	_, err := Area(slashopt.Invocation{})
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -19,9 +19,9 @@ func TestAreaMapperNoSubcommand(t *testing.T) {
 }
 
 func TestAreaMapperAddRequiresArea(t *testing.T) {
-	_, err := Area([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Area(opts{
 		subopt("add"),
-	})
+	}.inv())
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -32,9 +32,9 @@ func TestAreaMapperAddRequiresArea(t *testing.T) {
 }
 
 func TestAreaMapperAdd(t *testing.T) {
-	tokens, err := Area([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Area(opts{
 		subopt("add", sopt("area", "London")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,9 +44,9 @@ func TestAreaMapperAdd(t *testing.T) {
 }
 
 func TestAreaMapperRemove(t *testing.T) {
-	tokens, err := Area([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Area(opts{
 		subopt("remove", sopt("area", "Paris")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,18 +56,18 @@ func TestAreaMapperRemove(t *testing.T) {
 }
 
 func TestAreaMapperRemoveRequiresArea(t *testing.T) {
-	_, err := Area([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Area(opts{
 		subopt("remove"),
-	})
+	}.inv())
 	if _, ok := err.(*MapperError); !ok {
 		t.Fatalf("expected MapperError, got %v", err)
 	}
 }
 
 func TestAreaMapperShowEmitsNoTokens(t *testing.T) {
-	tokens, err := Area([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Area(opts{
 		subopt("show"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,9 +77,9 @@ func TestAreaMapperShowEmitsNoTokens(t *testing.T) {
 }
 
 func TestAreaMapperListEmitsListToken(t *testing.T) {
-	tokens, err := Area([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Area(opts{
 		subopt("list"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,9 +89,9 @@ func TestAreaMapperListEmitsListToken(t *testing.T) {
 }
 
 func TestAreaMapperOverviewEmitsOverviewToken(t *testing.T) {
-	tokens, err := Area([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Area(opts{
 		subopt("overview"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,9 +101,9 @@ func TestAreaMapperOverviewEmitsOverviewToken(t *testing.T) {
 }
 
 func TestAreaMapperUnknownSubcommand(t *testing.T) {
-	_, err := Area([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Area(opts{
 		subopt("bogus"),
-	})
+	}.inv())
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -120,9 +120,9 @@ func TestLookupArea(t *testing.T) {
 }
 
 func TestAreaMapperAddSplitsCommaList(t *testing.T) {
-	tokens, err := Area([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Area(opts{
 		subopt("add", sopt("area", "London,Paris")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,9 +132,9 @@ func TestAreaMapperAddSplitsCommaList(t *testing.T) {
 }
 
 func TestAreaMapperRemoveSplitsCommaList(t *testing.T) {
-	tokens, err := Area([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Area(opts{
 		subopt("remove", sopt("area", "London,Paris")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,9 +145,9 @@ func TestAreaMapperRemoveSplitsCommaList(t *testing.T) {
 
 // Area names keep their internal spaces; only the separators are stripped.
 func TestAreaMapperTrimsSegmentsAndDropsEmpties(t *testing.T) {
-	tokens, err := Area([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Area(opts{
 		subopt("add", sopt("area", " Gent Centrum , , London ")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,9 +157,9 @@ func TestAreaMapperTrimsSegmentsAndDropsEmpties(t *testing.T) {
 }
 
 func TestAreaMapperRejectsSeparatorsOnly(t *testing.T) {
-	_, err := Area([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Area(opts{
 		subopt("add", sopt("area", " , ")),
-	})
+	}.inv())
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)

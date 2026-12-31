@@ -3,32 +3,32 @@ package slash
 import (
 	"regexp"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 
 	"github.com/pokemon/poracleng/processor/internal/i18n"
 )
 
 // poracleToDiscord maps Poracle locale codes (as used in the i18n bundle and
-// the humans.language column) to the discordgo.Locale constants Discord
+// the humans.language column) to the discord.Locale constants Discord
 // expects in name_localizations / description_localizations.
 //
 // Not every Poracle locale has a corresponding Discord locale (Discord does
 // not ship nb-NO, for instance). Unmapped locales are skipped silently —
 // localizationsForKey simply won't emit an entry for them.
-var poracleToDiscord = map[string]discordgo.Locale{
-	"de":    discordgo.German,
-	"fr":    discordgo.French,
-	"es":    discordgo.SpanishES,
-	"it":    discordgo.Italian,
-	"nl":    discordgo.Dutch,
-	"pl":    discordgo.Polish,
-	"ru":    discordgo.Russian,
-	"ja":    discordgo.Japanese,
-	"zh-cn": discordgo.ChineseCN,
-	"zh-tw": discordgo.ChineseTW,
-	"ko":    discordgo.Korean,
-	"sv":    discordgo.Swedish,
-	"pt-br": discordgo.PortugueseBR,
+var poracleToDiscord = map[string]discord.Locale{
+	"de":    discord.LocaleGerman,
+	"fr":    discord.LocaleFrench,
+	"es":    discord.LocaleSpanishES,
+	"it":    discord.LocaleItalian,
+	"nl":    discord.LocaleDutch,
+	"pl":    discord.LocalePolish,
+	"ru":    discord.LocaleRussian,
+	"ja":    discord.LocaleJapanese,
+	"zh-cn": discord.LocaleChineseCN,
+	"zh-tw": discord.LocaleChineseTW,
+	"ko":    discord.LocaleKorean,
+	"sv":    discord.LocaleSwedish,
+	"pt-br": discord.LocalePortugueseBR,
 }
 
 // slashNameRe matches Discord's slash command name regex: 1..32 chars of
@@ -76,11 +76,9 @@ func lookupEnglishOrFallback(bundle *i18n.Bundle, key, fallback string) string {
 // name regex, falls back to canonFallback (the hardcoded English in the option
 // builder) and returns a nil localizations map.
 //
-// The returned map type is map[discordgo.Locale]string (not the pointer form
-// the top-level command uses): ApplicationCommandOption.NameLocalizations is
-// declared as a non-pointer map with omitempty, so nil suffices to omit the
-// field from the wire payload.
-func optName(bundle *i18n.Bundle, key, canonFallback string) (string, map[discordgo.Locale]string) {
+// A nil map omits the field from the wire payload (the disgo fields are
+// omitempty).
+func optName(bundle *i18n.Bundle, key, canonFallback string) (string, map[discord.Locale]string) {
 	full := "slash.opt." + key
 	name := lookupEnglishOrFallback(bundle, full, canonFallback)
 	if !validSlashName(name) {
@@ -90,40 +88,26 @@ func optName(bundle *i18n.Bundle, key, canonFallback string) (string, map[discor
 		// invalid form would just be filtered by validateName anyway.
 		return canonFallback, nil
 	}
-	loc := localizationsForKey(bundle, full, true /* validateName */)
-	return name, derefLocaleMap(loc)
+	return name, localizationsForKey(bundle, full, true /* validateName */)
 }
 
 // optDesc returns the English option description + its Discord locale map.
 // Reads slash.opt.<key>.desc. Falls back to canonFallback when the English
 // value is missing. Descriptions are not regex-validated.
-func optDesc(bundle *i18n.Bundle, key, canonFallback string) (string, map[discordgo.Locale]string) {
+func optDesc(bundle *i18n.Bundle, key, canonFallback string) (string, map[discord.Locale]string) {
 	full := "slash.opt." + key + ".desc"
 	desc := lookupEnglishOrFallback(bundle, full, canonFallback)
-	loc := localizationsForKey(bundle, full, false /* validateName */)
-	return desc, derefLocaleMap(loc)
+	return desc, localizationsForKey(bundle, full, false /* validateName */)
 }
 
 // choiceName returns the English choice display label + its Discord locale
 // map. Reads slash.choice.<key>. Falls back to canonFallback when the English
 // value is missing. Choice labels are not regex-validated — only the Value
 // field matters for routing, and that stays canonical English.
-func choiceName(bundle *i18n.Bundle, key, canonFallback string) (string, map[discordgo.Locale]string) {
+func choiceName(bundle *i18n.Bundle, key, canonFallback string) (string, map[discord.Locale]string) {
 	full := "slash.choice." + key
 	name := lookupEnglishOrFallback(bundle, full, canonFallback)
-	loc := localizationsForKey(bundle, full, false /* validateName */)
-	return name, derefLocaleMap(loc)
-}
-
-// derefLocaleMap converts the *map form returned by localizationsForKey into
-// the plain-map form ApplicationCommandOption / ApplicationCommandOptionChoice
-// fields expect. Returns nil when no localizations applied — relies on the
-// fields' omitempty tag to drop the JSON entry.
-func derefLocaleMap(p *map[discordgo.Locale]string) map[discordgo.Locale]string {
-	if p == nil {
-		return nil
-	}
-	return *p
+	return name, localizationsForKey(bundle, full, false /* validateName */)
 }
 
 // localizationsForKey walks every loaded language in the bundle, looks up
@@ -145,14 +129,13 @@ func derefLocaleMap(p *map[discordgo.Locale]string) map[discordgo.Locale]string 
 //     regex are dropped. Used for name_localizations only; descriptions can
 //     contain spaces/punctuation so we skip the check there.
 //
-// Returns nil when no localization survives the filters. Discordgo emits
-// name_localizations / description_localizations only when the pointer is
-// non-nil, so nil here means "don't ship this field at all".
-func localizationsForKey(bundle *i18n.Bundle, key string, validateName bool) *map[discordgo.Locale]string {
+// Returns nil when no localization survives the filters, which omits
+// name_localizations / description_localizations from the payload.
+func localizationsForKey(bundle *i18n.Bundle, key string, validateName bool) map[discord.Locale]string {
 	if bundle == nil {
 		return nil
 	}
-	out := map[discordgo.Locale]string{}
+	out := map[discord.Locale]string{}
 	for _, lang := range bundle.LoadedLanguages() {
 		if lang == "en" {
 			continue
@@ -179,5 +162,5 @@ func localizationsForKey(bundle *i18n.Bundle, key string, validateName bool) *ma
 	if len(out) == 0 {
 		return nil
 	}
-	return &out
+	return out
 }

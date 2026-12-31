@@ -41,7 +41,7 @@ func TestRaidBoss_EmptyShowsRecentActivity(t *testing.T) {
 	out := RaidBoss(context.Background(), deps, "", "en")
 	found := false
 	for _, c := range out {
-		if c.Name == "Mewtwo" {
+		if c.Label == "Mewtwo" {
 			found = true
 		}
 	}
@@ -56,9 +56,9 @@ func TestRaidBoss_TypedSearchOnlyReturnsPokemon(t *testing.T) {
 	deps := raidBossTestDeps(t, false)
 	out := RaidBoss(context.Background(), deps, "me", "en")
 	for _, c := range out {
-		switch c.Name {
+		switch c.Label {
 		case "mega", "legendary", "shadow", "ultra beast", "1", "3", "5", "6":
-			t.Errorf("keyword %q leaked into boss autocomplete: %+v", c.Name, out)
+			t.Errorf("keyword %q leaked into boss autocomplete: %+v", c.Label, out)
 		}
 	}
 }
@@ -73,9 +73,9 @@ func TestRaidBoss_EmptyNoRecentShowsPokemonOnly(t *testing.T) {
 		t.Fatalf("expected non-empty choices on empty focused")
 	}
 	for _, c := range out {
-		switch c.Name {
+		switch c.Label {
 		case "mega", "legendary", "shadow", "ultra beast", "1", "3", "5", "6":
-			t.Errorf("keyword %q in boss autocomplete: %+v", c.Name, out)
+			t.Errorf("keyword %q in boss autocomplete: %+v", c.Label, out)
 		}
 	}
 }
@@ -85,7 +85,7 @@ func TestRaidBoss_TypedNameMatchesPokemon(t *testing.T) {
 	out := RaidBoss(context.Background(), deps, "pika", "en")
 	found := false
 	for _, c := range out {
-		if c.Name == "Pikachu" {
+		if c.Label == "Pikachu" {
 			found = true
 		}
 	}

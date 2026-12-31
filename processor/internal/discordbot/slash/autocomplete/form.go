@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
-
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/gamedata"
 )
@@ -20,7 +18,7 @@ import (
 //
 // Returns nil when no pokemon has been selected yet — Discord then shows
 // nothing, which is the right cue for the user to fill in pokemon first.
-func Form(ctx context.Context, deps *bot.BotDeps, pokemonName, focused, userLang string) []*discordgo.ApplicationCommandOptionChoice {
+func Form(ctx context.Context, deps *bot.BotDeps, pokemonName, focused, userLang string) []Choice {
 	if deps == nil || deps.GameData == nil || deps.Translations == nil {
 		return nil
 	}
@@ -91,9 +89,9 @@ func Form(ctx context.Context, deps *bot.BotDeps, pokemonName, focused, userLang
 		out = out[:25]
 	}
 
-	choices := make([]*discordgo.ApplicationCommandOptionChoice, len(out))
+	choices := make([]Choice, len(out))
 	for i, c := range out {
-		choices[i] = &discordgo.ApplicationCommandOptionChoice{Name: c.label, Value: c.value}
+		choices[i] = Choice{Label: c.label, Value: c.value}
 	}
 	return choices
 }

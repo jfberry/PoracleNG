@@ -1,5 +1,5 @@
 {
+  "type": 1,
   "name": "start",
-  "description": "Resume alert delivery (after /stop)",
-  "options": null
+  "description": "Resume alert delivery (after /stop)"
 }

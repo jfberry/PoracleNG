@@ -5,7 +5,6 @@ package discordroles
 import (
 	"fmt"
 
-	"github.com/bwmarrin/discordgo"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/pokemon/poracleng/processor/internal/config"
@@ -32,17 +31,17 @@ type RoleInfo struct {
 
 // ListUserRolesAcrossGuilds returns available roles for a user across all configured guilds.
 // The response format matches the alerter's DiscordRoleSetter.list().
-func ListUserRolesAcrossGuilds(s *discordgo.Session, roleSubMap map[string]config.RoleSubscriptionEntry, userID string) ([]GuildRoleInfo, error) {
+func ListUserRolesAcrossGuilds(c Client, roleSubMap map[string]config.RoleSubscriptionEntry, userID string) ([]GuildRoleInfo, error) {
 	var result []GuildRoleInfo
 
 	for guildID, entry := range roleSubMap {
-		guild, err := s.Guild(guildID)
+		guild, err := c.Guild(guildID)
 		if err != nil {
 			log.Warnf("discordroles: fetch guild %s: %v", guildID, err)
 			continue
 		}
 
-		member, err := s.GuildMember(guildID, userID)
+		member, err := c.GuildMember(guildID, userID)
 		if err != nil {
 			log.Debugf("discordroles: fetch member %s in guild %s: %v", userID, guildID, err)
 			continue
@@ -96,11 +95,11 @@ func ListUserRolesAcrossGuilds(s *discordgo.Session, roleSubMap map[string]confi
 // It searches all guilds in the role subscription map to find matching roles.
 // For exclusive sets, adding a role automatically removes others in the same set.
 // Returns the list of role changes made (matching the alerter's DiscordRoleSetter.setRole format).
-func SetUserRole(s *discordgo.Session, roleSubMap map[string]config.RoleSubscriptionEntry, userID, roleID string, add bool) ([]RoleInfo, error) {
+func SetUserRole(c Client, roleSubMap map[string]config.RoleSubscriptionEntry, userID, roleID string, add bool) ([]RoleInfo, error) {
 	var changes []RoleInfo
 
 	for guildID, entry := range roleSubMap {
-		member, err := s.GuildMember(guildID, userID)
+		member, err := c.GuildMember(guildID, userID)
 		if err != nil {
 			// User not in this guild — skip (matching alerter's 404 handling)
 			log.Debugf("discordroles: fetch member %s in guild %s: %v", userID, guildID, err)
@@ -116,12 +115,12 @@ func SetUserRole(s *discordgo.Session, roleSubMap map[string]config.RoleSubscrip
 		for desc, rid := range entry.Roles {
 			if rid == roleID {
 				if add {
-					if err := s.GuildMemberRoleAdd(guildID, userID, roleID); err != nil {
+					if err := c.GuildMemberRoleAdd(guildID, userID, roleID); err != nil {
 						return nil, fmt.Errorf("add role %s: %w", desc, err)
 					}
 					changes = append(changes, RoleInfo{Description: desc, ID: roleID, Set: true})
 				} else {
-					if err := s.GuildMemberRoleRemove(guildID, userID, roleID); err != nil {
+					if err := c.GuildMemberRoleRemove(guildID, userID, roleID); err != nil {
 						return nil, fmt.Errorf("remove role %s: %w", desc, err)
 					}
 					changes = append(changes, RoleInfo{Description: desc, ID: roleID, Set: false})
@@ -137,19 +136,19 @@ func SetUserRole(s *discordgo.Session, roleSubMap map[string]config.RoleSubscrip
 						// Add this role and remove others in the same exclusive set
 						for otherDesc, otherRoleID := range exSet {
 							if otherRoleID == roleID {
-								if err := s.GuildMemberRoleAdd(guildID, userID, roleID); err != nil {
+								if err := c.GuildMemberRoleAdd(guildID, userID, roleID); err != nil {
 									return nil, fmt.Errorf("add exclusive role %s: %w", desc, err)
 								}
 								changes = append(changes, RoleInfo{Description: otherDesc, ID: roleID, Set: true})
 							} else if memberRoles[otherRoleID] {
-								if err := s.GuildMemberRoleRemove(guildID, userID, otherRoleID); err != nil {
+								if err := c.GuildMemberRoleRemove(guildID, userID, otherRoleID); err != nil {
 									return nil, fmt.Errorf("remove exclusive role %s: %w", otherDesc, err)
 								}
 								changes = append(changes, RoleInfo{Description: otherDesc, ID: otherRoleID, Set: false})
 							}
 						}
 					} else {
-						if err := s.GuildMemberRoleRemove(guildID, userID, roleID); err != nil {
+						if err := c.GuildMemberRoleRemove(guildID, userID, roleID); err != nil {
 							return nil, fmt.Errorf("remove role %s: %w", desc, err)
 						}
 						changes = append(changes, RoleInfo{Description: desc, ID: roleID, Set: false})
@@ -180,11 +179,11 @@ func MemberRoleIDs(guildID string, roles []string) []string {
 // GetUserRoleIDs returns all role IDs a user has across the given guilds,
 // including each guild's @everyone role (see MemberRoleIDs).
 // Matches the alerter's DiscordUtil.getUserRoles() behavior.
-func GetUserRoleIDs(s *discordgo.Session, guildIDs []string, userID string) ([]string, error) {
+func GetUserRoleIDs(c Client, guildIDs []string, userID string) ([]string, error) {
 	var roleIDs []string
 
 	for _, guildID := range guildIDs {
-		member, err := s.GuildMember(guildID, userID)
+		member, err := c.GuildMember(guildID, userID)
 		if err != nil {
 			// Unknown user/member in this guild — skip (matching alerter behavior)
 			log.Debugf("discordroles: fetch member %s in guild %s for roles: %v", userID, guildID, err)
@@ -207,11 +206,11 @@ type ChannelInfo struct {
 
 // GetAllChannelIDs returns all text channel IDs for the given guilds, grouped by guild.
 // Matches the alerter's DiscordUtil.getAllChannels() behavior.
-func GetAllChannelIDs(s *discordgo.Session, guildIDs []string) (map[string][]ChannelInfo, error) {
+func GetAllChannelIDs(c Client, guildIDs []string) (map[string][]ChannelInfo, error) {
 	result := make(map[string][]ChannelInfo)
 
 	for _, guildID := range guildIDs {
-		channels, err := s.GuildChannels(guildID)
+		channels, err := c.GuildChannels(guildID)
 		if err != nil {
 			log.Warnf("discordroles: fetch channels for guild %s: %v", guildID, err)
 			continue
@@ -221,12 +220,12 @@ func GetAllChannelIDs(s *discordgo.Session, guildIDs []string) (map[string][]Cha
 		for _, ch := range channels {
 			// Include text-based channels (not DM, not category)
 			switch ch.Type {
-			case discordgo.ChannelTypeGuildText,
-				discordgo.ChannelTypeGuildNews,
-				discordgo.ChannelTypeGuildNewsThread,
-				discordgo.ChannelTypeGuildPublicThread,
-				discordgo.ChannelTypeGuildPrivateThread,
-				discordgo.ChannelTypeGuildForum:
+			case ChannelText,
+				ChannelNews,
+				ChannelNewsThread,
+				ChannelPublicThread,
+				ChannelPrivateThread,
+				ChannelForum:
 				chList = append(chList, ChannelInfo{
 					ID:         ch.ID,
 					CategoryID: ch.ParentID,

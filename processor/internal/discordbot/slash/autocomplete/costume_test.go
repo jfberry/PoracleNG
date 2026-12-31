@@ -49,8 +49,8 @@ func TestCostume_IncludesIDZero(t *testing.T) {
 	for _, c := range out {
 		if c.Value == "0" {
 			found = true
-			if c.Name != "Unset" {
-				t.Errorf("expected 'Unset' label for id 0, got %q", c.Name)
+			if c.Label != "Unset" {
+				t.Errorf("expected 'Unset' label for id 0, got %q", c.Label)
 			}
 		}
 	}
@@ -63,7 +63,7 @@ func TestCostume_ValueIsNumericID(t *testing.T) {
 	deps := costumeTestDeps(t)
 	out := Costume(context.Background(), deps, "", "en")
 	for _, c := range out {
-		if c.Name == "Holiday 2016" {
+		if c.Label == "Holiday 2016" {
 			if c.Value != "1" {
 				t.Errorf("Holiday 2016 value=%v, want \"1\"", c.Value)
 			}
@@ -76,7 +76,7 @@ func TestCostume_ValueIsNumericID(t *testing.T) {
 func TestCostume_FiltersBySubstring(t *testing.T) {
 	deps := costumeTestDeps(t)
 	out := Costume(context.Background(), deps, "holi", "en")
-	if len(out) != 1 || out[0].Name != "Holiday 2016" {
+	if len(out) != 1 || out[0].Label != "Holiday 2016" {
 		t.Errorf("expected only 'Holiday 2016' for 'holi' filter, got %+v", out)
 	}
 }
@@ -91,8 +91,8 @@ func TestCostume_SortedByLabel(t *testing.T) {
 	deps := costumeTestDeps(t)
 	out := Costume(context.Background(), deps, "", "en")
 	for i := 1; i < len(out); i++ {
-		if out[i-1].Name > out[i].Name {
-			t.Errorf("choices not sorted: %q before %q", out[i-1].Name, out[i].Name)
+		if out[i-1].Label > out[i].Label {
+			t.Errorf("choices not sorted: %q before %q", out[i-1].Label, out[i].Label)
 		}
 	}
 }

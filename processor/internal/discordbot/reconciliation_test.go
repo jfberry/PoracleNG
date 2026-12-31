@@ -2,6 +2,7 @@ package discordbot
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/pokemon/poracleng/processor/internal/config"
@@ -82,6 +83,28 @@ func TestReconcileUserNow_Routes(t *testing.T) {
 	}
 }
 
+// TestReconcileUserNow_InvalidID: an ID that is not a snowflake is an
+// error (the admin command shows it), not a silent success, and nothing is
+// read or written.
+func TestReconcileUserNow_InvalidID(t *testing.T) {
+	cfg := minimalConfig()
+	ms := store.NewMockHumanStore()
+	b := &Bot{
+		Cfg:            cfg,
+		reconciliation: newTestReconciliation(ms, cfg),
+	}
+
+	for _, id := range []string{"abc", "", "-1", "12x"} {
+		err := b.ReconcileUserNow(id)
+		if err == nil || !strings.Contains(err.Error(), "not a valid Discord user ID") {
+			t.Errorf("ReconcileUserNow(%q) = %v, want an invalid-ID error", id, err)
+		}
+	}
+	if len(ms.Calls) != 0 {
+		t.Errorf("store calls = %v, want none", ms.Calls)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // ReconcileSingleUser on Reconciliation
 // ---------------------------------------------------------------------------
@@ -96,7 +119,7 @@ func TestReconcileSingleUser_UnknownUser(t *testing.T) {
 	r := newTestReconciliation(ms, cfg)
 
 	// Must not panic.
-	r.ReconcileSingleUser("unknown-user-id", false)
+	r.ReconcileSingleUser("900001", false)
 
 	// Get was called to look up the human record.
 	gotGet := false
@@ -123,7 +146,7 @@ func TestReconcileSingleUser_KnownUser_StillActive(t *testing.T) {
 	cfg := minimalConfig()
 	ms := store.NewMockHumanStore()
 	ms.AddHuman(&store.Human{
-		ID:           "user-active",
+		ID:           "900002",
 		Type:         "discord:user",
 		Enabled:      true,
 		AdminDisable: false,
@@ -131,7 +154,7 @@ func TestReconcileSingleUser_KnownUser_StillActive(t *testing.T) {
 	})
 	r := newTestReconciliation(ms, cfg)
 
-	r.ReconcileSingleUser("user-active", false)
+	r.ReconcileSingleUser("900002", false)
 
 	for _, c := range ms.Calls {
 		if c == "Create" || c == "Delete" || c == "SetAdminDisable" {
@@ -185,7 +208,7 @@ func TestReconcileUser_EveryoneCommunityRole(t *testing.T) {
 			cfg.Area = config.AreaConfig{Enabled: true, Communities: []config.CommunityConfig{comm}}
 
 			user := &store.Human{
-				ID:                  "member-1",
+				ID:                  "900003",
 				Type:                "discord:user",
 				Enabled:             true,
 				Name:                "Member",

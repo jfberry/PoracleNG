@@ -4,6 +4,86 @@ All notable changes to PoracleNG are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Upgrade notes
+
+- **Tile defaults are higher.** `[tuning] tileserver_concurrency` now
+  defaults to 5 (was 2), and `tileserver_timeout` and `tileserver_deadline`
+  to 30000 ms (were 10000). An alert can now wait up to 30 seconds for its
+  map before going out with the fallback image. If your `config.toml` sets
+  these keys (the old example config did), your values still apply: change
+  them yourself to pick up the new defaults. Rampardos copes well with 5 or
+  more concurrent tiles; an older tileserver may need fewer.
+
+### Changed
+
+- **Discord gateway moved to disgo.** The Discord library behind commands,
+  slash commands, buttons, reconciliation, roles and autocreate is now
+  `disgoorg/disgo` instead of discordgo, which fixes the crash on new
+  component types. Alert delivery is unchanged.
+- **Deleting a registered channel or thread now disables it.** The bot now
+  requests the `GUILDS` intent (not privileged, no operator action). When a
+  registered channel or thread is deleted, its Poracle row is set to
+  `admin_disable = 1` and an admin notice is posted.
+- **Slash commands re-register once on first start.** The command definitions
+  changed, so the first start after upgrading does a one-off bulk overwrite.
+  It is harmless.
+- **Alerts that go out without their map are now logged.** When an alert stops
+  waiting for its tile, the processor logs a WARN: `gave up waiting for
+  <type> tile after …` when the deadline passed, or `skipped waiting for
+  <type> tile, render queue … is over 80% full`. Both include the tile queue
+  depth. The periodic status line adds counts after `Tiles:` when any are
+  non-zero: `gaveup`, `skipped`, `expired`, `abandoned`, `queuefull`,
+  `circuitopen`. New Prometheus counter: `poracle_render_tile_timeout_total`;
+  `poracle_processor_tile_total` gains the `abandoned` result.
+- **Tiles nobody will use are no longer generated.** When an alert gives up on
+  its tile, a request still in the tile queue is skipped and one already at the
+  tileserver is cancelled, so the tile workers move on to tiles that can still
+  be used. These cancellations don't count toward the circuit breaker; a
+  tileserver that is genuinely slow still trips it.
+- **Embed image downloads are shared.** When many Discord destinations upload
+  the same image (a tile, the fallback image, an icon), it is downloaded once
+  and reused for two minutes, instead of once per destination.
+
+### Fixed
+
+- **Renaming a slash option in `custom.en.json` no longer breaks it.**
+  Overriding a `slash.opt.*` or `slash.cmd.*` name (for example
+  `"slash.opt.raid.boss": "pokemon"`) changed the registered name, but the
+  command still looked for the built-in one, so the option was silently
+  ignored, a renamed sub-command fell through to an error, and autocomplete
+  stopped matching. Renamed commands, groups, sub-commands and options now
+  work end to end (#376).
+- **Fewer missing maps when the processor is busy** (for example weather
+  changes at the top of the hour):
+  - Under render-queue pressure, a tile that had already arrived was thrown
+    away. It is now used.
+  - A tile that arrived just as the deadline passed was dropped about half the
+    time. It is now used.
+  - In inline mode (`uploadEmbedImages`), a tile that failed left the message
+    with no image. It now shows the fallback image, like the other modes.
+- **`monsterChanged` alerts get a map when only that template uses one.** The
+  tile was decided from the `monster` template, so if `monsterChanged` used
+  `{{staticMap}}` and `monster` didn't, change alerts went out without a map.
+  An unencountered pokemon with no `monsterNoIv` template now follows the
+  `monster` template too, rather than always generating a tile.
+- **Per-user weather tiles no longer replace a template's own image.** With
+  `show_altered_pokemon_static_map` on, the tile bytes were uploaded over any
+  image the weather template set itself.
+
+- **`distance`, `bearing`, `bearingEmoji` and `userTrackDistance` now work in
+  non-pokemon templates** (raid, egg, quest, invasion, incident, lure, nest,
+  gym, fort-update, maxbattle). They used to render as 0 or empty, because
+  those alerts render once and share the result between users. A template
+  that uses any of these fields, directly or in a partial, is now rendered once
+  per user. Templates that don't use them are still shared.
+- **A broken template no longer reports "Template not found".** When your
+  template is matched but has a Handlebars syntax error (for example an
+  unclosed `{{#if}}`), the alert now says "Template compile error". When its
+  `templateFile` can't be read, it says "Template could not be loaded". The
+  processor log names the exact problem. `!poracle-test` reports the same.
+
 ## [5.4.0] - 2026-11-10
 
 Covers everything merged to `develop` since 5.2.1 (develop builds briefly

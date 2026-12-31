@@ -3,20 +3,18 @@
 // command definitions) to a UserStateLister that produces Choice slices
 // for the focused option. FilterAndCap performs the final
 // substring-filter + cap-at-25 + truncate-to-100-bytes step before
-// returning choices to discordgo.
+// returning choices to the dispatcher.
 package autocomplete
 
 import (
 	"context"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
-
 	"github.com/pokemon/poracleng/processor/internal/bot"
 )
 
 // Choice is a single autocomplete suggestion. Label is shown to the user;
-// Value is what discordgo sends back when the user picks it.
+// Value is what Discord sends back when the user picks it.
 type Choice struct {
 	Label string
 	Value string
@@ -61,15 +59,15 @@ func (r *Registry) Lookup(name string) UserStateLister { return r.listers[name] 
 // both the leading prefix (where the human-identifiable name lives, e.g.
 // the pokemon name) AND the trailing "[id:N]" / "[#N]" selector. The
 // middle (filter recitations) is what gets elided.
-func FilterAndCap(choices []Choice, focused string) []*discordgo.ApplicationCommandOptionChoice {
+func FilterAndCap(choices []Choice, focused string) []Choice {
 	focused = strings.ToLower(strings.TrimSpace(focused))
-	out := make([]*discordgo.ApplicationCommandOptionChoice, 0, 25)
+	out := make([]Choice, 0, 25)
 	for _, c := range choices {
 		if focused != "" && !strings.Contains(strings.ToLower(c.Label), focused) {
 			continue
 		}
-		out = append(out, &discordgo.ApplicationCommandOptionChoice{
-			Name:  truncateChoiceLabel(c.Label),
+		out = append(out, Choice{
+			Label: truncateChoiceLabel(c.Label),
 			Value: c.Value,
 		})
 		if len(out) == 25 {
@@ -138,7 +136,7 @@ const maxChoiceValue = 100
 // Segments are re-joined with a bare "," (no space): the value travels to
 // the text parser as one `area:` token either way, and the tighter form
 // leaves more room under the 100-character value limit.
-func FilterAndCapMulti(choices []Choice, focused string) []*discordgo.ApplicationCommandOptionChoice {
+func FilterAndCapMulti(choices []Choice, focused string) []Choice {
 	committed, typing := SplitLastSegment(focused)
 
 	chosen := make(map[string]bool, len(committed))
@@ -148,7 +146,7 @@ func FilterAndCapMulti(choices []Choice, focused string) []*discordgo.Applicatio
 	prefix := strings.Join(committed, ",")
 
 	typing = strings.ToLower(strings.TrimSpace(typing))
-	out := make([]*discordgo.ApplicationCommandOptionChoice, 0, 25)
+	out := make([]Choice, 0, 25)
 	for _, c := range choices {
 		if chosen[strings.ToLower(c.Value)] {
 			continue
@@ -163,8 +161,8 @@ func FilterAndCapMulti(choices []Choice, focused string) []*discordgo.Applicatio
 		if len(value) > maxChoiceValue {
 			continue
 		}
-		out = append(out, &discordgo.ApplicationCommandOptionChoice{
-			Name:  truncateChoiceLabel(c.Label),
+		out = append(out, Choice{
+			Label: truncateChoiceLabel(c.Label),
 			Value: value,
 		})
 		if len(out) == 25 {

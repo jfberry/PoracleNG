@@ -385,8 +385,8 @@ func RegisterResolve(api huma.API, deps ResolveDeps) {
 		}
 
 		requestDeps := deps
-		if requestDeps.DiscordSessionFunc != nil {
-			requestDeps.DiscordSession = requestDeps.DiscordSessionFunc()
+		if requestDeps.DiscordFunc != nil {
+			requestDeps.Discord = requestDeps.DiscordFunc()
 		}
 		result := resolveResult{Status: "ok"}
 
@@ -402,7 +402,7 @@ func RegisterResolve(api huma.API, deps ResolveDeps) {
 		}
 
 		// Discord resolution.
-		if req.Discord != nil && requestDeps.DiscordSession != nil {
+		if req.Discord != nil && requestDeps.Discord != nil {
 			discord := make(map[string]map[string]any)
 
 			if len(req.Discord.Users) > 0 {

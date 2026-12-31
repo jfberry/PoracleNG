@@ -45,7 +45,7 @@ func TestTemplate_EmptyFocusedReturnsAll(t *testing.T) {
 func TestTemplate_SubstringMatch(t *testing.T) {
 	deps := templateTestDeps(t)
 	out := Template(context.Background(), deps, "verb", "monster", "discord", "en")
-	if len(out) != 1 || out[0].Name != "verbose" {
+	if len(out) != 1 || out[0].Label != "verbose" {
 		t.Errorf("got %+v, want single 'verbose'", out)
 	}
 }
@@ -53,7 +53,7 @@ func TestTemplate_SubstringMatch(t *testing.T) {
 func TestTemplate_PlatformIsolation(t *testing.T) {
 	deps := templateTestDeps(t)
 	out := Template(context.Background(), deps, "", "monster", "telegram", "en")
-	if len(out) != 1 || out[0].Name != "telegram-only" {
+	if len(out) != 1 || out[0].Label != "telegram-only" {
 		t.Errorf("expected only the telegram template, got %+v", out)
 	}
 }
@@ -72,8 +72,8 @@ func TestFilterStringChoices(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("got %d, want 1 entry: %+v", len(got), got)
 	}
-	if got[0].Name != "alpha" {
-		t.Errorf("got %q, want 'alpha'", got[0].Name)
+	if got[0].Label != "alpha" {
+		t.Errorf("got %q, want 'alpha'", got[0].Label)
 	}
 }
 
@@ -105,8 +105,8 @@ func TestTemplate_DescriptionAppearsInLabel(t *testing.T) {
 	}
 	gotByValue := map[string]string{}
 	for _, c := range out {
-		v, _ := c.Value.(string)
-		gotByValue[v] = c.Name
+		v := c.Value
+		gotByValue[v] = c.Label
 	}
 	if gotByValue["verbose"] != "verbose — Full IV breakdown with PVP ranks" {
 		t.Errorf("verbose label = %q, want id + description", gotByValue["verbose"])
@@ -123,7 +123,7 @@ func TestTemplate_FilterMatchesDescriptionText(t *testing.T) {
 	// User can type a word from the description, not just the id.
 	deps := templateDescTestDeps(t)
 	out := Template(context.Background(), deps, "PVP", "monster", "discord", "en")
-	if len(out) != 1 || out[0].Value.(string) != "verbose" {
+	if len(out) != 1 || out[0].Value != "verbose" {
 		t.Errorf("expected single 'verbose' for PVP-substring match, got %+v", out)
 	}
 }
@@ -148,10 +148,10 @@ func TestTemplate_DefaultMarkedWithStar(t *testing.T) {
 		t.Fatalf("got %d entries, want 2", len(out))
 	}
 	// Default is sorted first.
-	if !strings.HasPrefix(out[0].Name, "⭐ ") {
-		t.Errorf("default not marked with star: %q", out[0].Name)
+	if !strings.HasPrefix(out[0].Label, "⭐ ") {
+		t.Errorf("default not marked with star: %q", out[0].Label)
 	}
-	if v, _ := out[0].Value.(string); v != "1" {
+	if v := out[0].Value; v != "1" {
 		t.Errorf("default value=%q, want 1", v)
 	}
 }

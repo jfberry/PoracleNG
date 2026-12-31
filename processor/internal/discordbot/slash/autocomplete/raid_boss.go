@@ -4,8 +4,6 @@ import (
 	"context"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
-
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/gamedata"
 )
@@ -16,9 +14,9 @@ import (
 // and visually confuses the user. RecentActivity-active raid bosses
 // surface first on empty focused so currently-spawning bosses are one
 // click away.
-func RaidBoss(ctx context.Context, deps *bot.BotDeps, focused, userLang string) []*discordgo.ApplicationCommandOptionChoice {
+func RaidBoss(ctx context.Context, deps *bot.BotDeps, focused, userLang string) []Choice {
 	focused = strings.ToLower(strings.TrimSpace(focused))
-	out := make([]*discordgo.ApplicationCommandOptionChoice, 0, 25)
+	out := make([]Choice, 0, 25)
 	seen := map[string]bool{}
 
 	add := func(name, value string) bool {
@@ -26,7 +24,7 @@ func RaidBoss(ctx context.Context, deps *bot.BotDeps, focused, userLang string) 
 			return false
 		}
 		seen[value] = true
-		out = append(out, &discordgo.ApplicationCommandOptionChoice{Name: name, Value: value})
+		out = append(out, Choice{Label: name, Value: value})
 		return len(out) >= 25
 	}
 
@@ -51,7 +49,7 @@ func RaidBoss(ctx context.Context, deps *bot.BotDeps, focused, userLang string) 
 	// Fill the rest from the general pokemon autocomplete (alphabetical
 	// starter on empty focused, scored search on typed).
 	for _, p := range Pokemon(ctx, deps, focused, userLang) {
-		if add(p.Name, p.Value.(string)) {
+		if add(p.Label, p.Value) {
 			return out
 		}
 	}

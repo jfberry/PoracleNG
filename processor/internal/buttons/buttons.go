@@ -17,10 +17,9 @@ import (
 	"strings"
 )
 
-// Discord Button Styles. Match the discordgo constants for direct use in
-// the render layer without dragging that dependency into the buttons
-// package itself. The operator writes the lowercase string; the
-// component emitter maps to the discord int code.
+// Discord Button Styles. The operator writes the lowercase string; the
+// component emitter maps it to Discord's int code, so the buttons package
+// needs no Discord library dependency.
 const (
 	StylePrimary   = "primary"
 	StyleSecondary = "secondary"

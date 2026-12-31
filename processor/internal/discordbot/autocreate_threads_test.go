@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 )
 
 func TestEncodeThreadJoinID(t *testing.T) {
@@ -108,11 +108,11 @@ func TestBuildPickerMessagesSingle(t *testing.T) {
 	if len(msg.Components) != 1 {
 		t.Fatalf("rows = %d, want 1", len(msg.Components))
 	}
-	row := msg.Components[0].(discordgo.ActionsRow)
+	row := msg.Components[0].(discord.ActionRowComponent)
 	if len(row.Components) != 2 {
 		t.Errorf("buttons = %d, want 2", len(row.Components))
 	}
-	btn0 := row.Components[0].(discordgo.Button)
+	btn0 := row.Components[0].(discord.ButtonComponent)
 	if btn0.Label != "Hundo" || btn0.CustomID != "poracle:thread:master1:t1:join" {
 		t.Errorf("button[0] = %+v", btn0)
 	}
@@ -130,12 +130,12 @@ func TestBuildPickerMessagesHonoursStyle(t *testing.T) {
 		{ThreadID: "d", Label: "D", Style: ""}, // default → secondary
 	}
 	messages := buildPickerMessages("m", picker, threads, nil)
-	row := messages[0].Components[0].(discordgo.ActionsRow)
-	wants := []discordgo.ButtonStyle{
-		discordgo.PrimaryButton, discordgo.SuccessButton, discordgo.DangerButton, discordgo.SecondaryButton,
+	row := messages[0].Components[0].(discord.ActionRowComponent)
+	wants := []discord.ButtonStyle{
+		discord.ButtonStylePrimary, discord.ButtonStyleSuccess, discord.ButtonStyleDanger, discord.ButtonStyleSecondary,
 	}
 	for i, want := range wants {
-		got := row.Components[i].(discordgo.Button).Style
+		got := row.Components[i].(discord.ButtonComponent).Style
 		if got != want {
 			t.Errorf("button %d style = %v, want %v", i, got, want)
 		}
@@ -161,7 +161,7 @@ func TestBuildPickerMessagesRowChunking(t *testing.T) {
 		t.Fatalf("rows = %d, want %d", len(rows), len(wantRowSizes))
 	}
 	for i, want := range wantRowSizes {
-		got := len(rows[i].(discordgo.ActionsRow).Components)
+		got := len(rows[i].(discord.ActionRowComponent).Components)
 		if got != want {
 			t.Errorf("row %d size = %d, want %d", i, got, want)
 		}
@@ -193,7 +193,7 @@ func TestBuildPickerMessagesMultipleMessages(t *testing.T) {
 	}
 	totalFirst := 0
 	for _, r := range first.Components {
-		totalFirst += len(r.(discordgo.ActionsRow).Components)
+		totalFirst += len(r.(discord.ActionRowComponent).Components)
 	}
 	if totalFirst != 25 {
 		t.Errorf("first message buttons = %d, want 25", totalFirst)
@@ -207,7 +207,7 @@ func TestBuildPickerMessagesMultipleMessages(t *testing.T) {
 	if len(second.Components) != 1 {
 		t.Errorf("second.Components rows = %d, want 1", len(second.Components))
 	}
-	totalSecond := len(second.Components[0].(discordgo.ActionsRow).Components)
+	totalSecond := len(second.Components[0].(discord.ActionRowComponent).Components)
 	if totalSecond != 5 {
 		t.Errorf("second message buttons = %d, want 5", totalSecond)
 	}

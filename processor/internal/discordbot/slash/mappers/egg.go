@@ -3,7 +3,7 @@ package mappers
 import (
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 // Egg maps /egg options to text-command tokens.
@@ -19,8 +19,8 @@ import (
 // Validation: level is required. Discord enforces the Required flag itself,
 // but we double-check defensively because mappers run on whatever Discord
 // sends — including malformed proxies / replayed interactions.
-func Egg(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string, error) {
-	o := flattenOptions(opts)
+func Egg(inv slashopt.Invocation) ([]string, error) {
+	o := inv.Options
 
 	level := strings.ToLower(getString(o["level"]))
 	if level == "" {
@@ -30,7 +30,7 @@ func Egg(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string, e
 	tokens := []string{level}
 
 	if v, ok := o["team"]; ok {
-		if name := teamNameForValue(int(v.IntValue())); name != "" {
+		if name := teamNameForValue(int(v.Int())); name != "" {
 			tokens = append(tokens, name)
 		}
 	}

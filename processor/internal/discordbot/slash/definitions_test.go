@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 
 	"github.com/pokemon/poracleng/processor/internal/i18n"
 )
@@ -136,7 +136,7 @@ func TestAllDefinitionsFiltersByEnable(t *testing.T) {
 	defs := AllDefinitions(bundle, nil)
 	gotNames := map[string]bool{}
 	for _, d := range defs {
-		gotNames[d.Name] = true
+		gotNames[d.CommandName()] = true
 	}
 	for _, want := range []string{"version", "tracked", "help", "info", "language"} {
 		if !gotNames[want] {
@@ -168,7 +168,7 @@ func TestAllDefinitionsFiltersByEnable(t *testing.T) {
 
 	// Explicit enable that includes "version" → returns just it.
 	defs = AllDefinitions(bundle, []string{"version"})
-	if len(defs) != 1 || defs[0].Name != "version" {
+	if len(defs) != 1 || defs[0].CommandName() != "version" {
 		t.Errorf("expected version only, got %+v", defs)
 	}
 
@@ -272,10 +272,10 @@ func TestLanguageChoicesSorted(t *testing.T) {
 	}
 	prev := ""
 	for _, c := range choices {
-		if prev != "" && c.Value.(string) < prev {
+		if prev != "" && c.Value < prev {
 			t.Errorf("choices not sorted: %q before %q", prev, c.Value)
 		}
-		prev = c.Value.(string)
+		prev = c.Value
 	}
 }
 
@@ -603,48 +603,74 @@ func TestGermanLocalizationOnTrackDefinition(t *testing.T) {
 	if def == nil {
 		t.Fatal("nil track def")
 	}
-	if def.DescriptionLocalizations == nil || (*def.DescriptionLocalizations)[discordgo.German] != "Ein Pokémon verfolgen" {
+	if def.DescriptionLocalizations[discord.LocaleGerman] != "Ein Pokémon verfolgen" {
 		t.Errorf("command desc localizations missing German: %v", def.DescriptionLocalizations)
 	}
 
 	// Look up the size option and verify localizations propagate through.
-	var sizeOpt *discordgo.ApplicationCommandOption
+	var sizeOpt *discord.ApplicationCommandOptionString
 	for _, o := range def.Options {
-		if o.Name == "size" {
-			sizeOpt = o
+		if so, ok := o.(discord.ApplicationCommandOptionString); ok && so.Name == "size" {
+			sizeOpt = &so
 			break
 		}
 	}
 	if sizeOpt == nil {
 		t.Fatal("size option not found")
 	}
-	if sizeOpt.NameLocalizations[discordgo.German] != "größe" {
-		t.Errorf("size NameLocalizations[de] = %q, want \"größe\"", sizeOpt.NameLocalizations[discordgo.German])
+	if sizeOpt.NameLocalizations[discord.LocaleGerman] != "größe" {
+		t.Errorf("size NameLocalizations[de] = %q, want \"größe\"", sizeOpt.NameLocalizations[discord.LocaleGerman])
 	}
-	if sizeOpt.DescriptionLocalizations[discordgo.German] != "Pokémon-Größenklasse" {
-		t.Errorf("size DescriptionLocalizations[de] = %q, want \"Pokémon-Größenklasse\"", sizeOpt.DescriptionLocalizations[discordgo.German])
+	if sizeOpt.DescriptionLocalizations[discord.LocaleGerman] != "Pokémon-Größenklasse" {
+		t.Errorf("size DescriptionLocalizations[de] = %q, want \"Pokémon-Größenklasse\"", sizeOpt.DescriptionLocalizations[discord.LocaleGerman])
 	}
 
 	// Verify the xxl choice within size shows German localization. Choice
 	// value stays canonical English regardless of i18n.
-	var xxlChoice *discordgo.ApplicationCommandOptionChoice
-	for _, c := range sizeOpt.Choices {
-		if c.Value == "xxl" {
-			xxlChoice = c
+	var xxlChoice *discord.ApplicationCommandOptionChoiceString
+	for i := range sizeOpt.Choices {
+		if sizeOpt.Choices[i].Value == "xxl" {
+			xxlChoice = &sizeOpt.Choices[i]
 			break
 		}
 	}
 	if xxlChoice == nil {
 		t.Fatal("xxl choice not found")
 	}
-	if xxlChoice.NameLocalizations[discordgo.German] != "XXL" {
-		t.Errorf("xxl choice NameLocalizations[de] = %q", xxlChoice.NameLocalizations[discordgo.German])
+	if xxlChoice.NameLocalizations[discord.LocaleGerman] != "XXL" {
+		t.Errorf("xxl choice NameLocalizations[de] = %q", xxlChoice.NameLocalizations[discord.LocaleGerman])
 	}
 	// Critical: choice value must remain canonical English so the mapper
 	// resolves correctly regardless of the user's client locale.
 	if xxlChoice.Value != "xxl" {
 		t.Errorf("xxl choice value drifted: %v", xxlChoice.Value)
 	}
+}
+
+// optionLocalizations returns an option's name, name/description
+// localizations and per-choice name localizations, whatever its concrete
+// disgo type.
+func optionLocalizations(o discord.ApplicationCommandOption) (name string, nameLoc, descLoc map[discord.Locale]string, choiceLocs map[string]map[discord.Locale]string) {
+	choiceLocs = map[string]map[discord.Locale]string{}
+	switch v := o.(type) {
+	case discord.ApplicationCommandOptionString:
+		for _, c := range v.Choices {
+			choiceLocs[c.Name] = c.NameLocalizations
+		}
+		return v.Name, v.NameLocalizations, v.DescriptionLocalizations, choiceLocs
+	case discord.ApplicationCommandOptionInt:
+		for _, c := range v.Choices {
+			choiceLocs[c.Name] = c.NameLocalizations
+		}
+		return v.Name, v.NameLocalizations, v.DescriptionLocalizations, choiceLocs
+	case discord.ApplicationCommandOptionBool:
+		return v.Name, v.NameLocalizations, v.DescriptionLocalizations, choiceLocs
+	case discord.ApplicationCommandOptionSubCommand:
+		return v.Name, v.NameLocalizations, v.DescriptionLocalizations, choiceLocs
+	case discord.ApplicationCommandOptionSubCommandGroup:
+		return v.Name, v.NameLocalizations, v.DescriptionLocalizations, choiceLocs
+	}
+	return o.OptionName(), nil, nil, choiceLocs
 }
 
 // TestEnglishOnlyBundleEmitsNoLocalizations confirms the test-bundle baseline:
@@ -663,16 +689,20 @@ func TestEnglishOnlyBundleEmitsNoLocalizations(t *testing.T) {
 	if def.NameLocalizations != nil {
 		t.Errorf("command NameLocalizations expected nil, got %v", def.NameLocalizations)
 	}
+	if def.DescriptionLocalizations != nil {
+		t.Errorf("command DescriptionLocalizations expected nil, got %v", def.DescriptionLocalizations)
+	}
 	for _, o := range def.Options {
-		if o.NameLocalizations != nil {
-			t.Errorf("option %q NameLocalizations expected nil, got %v", o.Name, o.NameLocalizations)
+		name, nameLoc, descLoc, choiceLocs := optionLocalizations(o)
+		if nameLoc != nil {
+			t.Errorf("option %q NameLocalizations expected nil, got %v", name, nameLoc)
 		}
-		if o.DescriptionLocalizations != nil {
-			t.Errorf("option %q DescriptionLocalizations expected nil, got %v", o.Name, o.DescriptionLocalizations)
+		if descLoc != nil {
+			t.Errorf("option %q DescriptionLocalizations expected nil, got %v", name, descLoc)
 		}
-		for _, c := range o.Choices {
-			if c.NameLocalizations != nil {
-				t.Errorf("choice %q NameLocalizations expected nil, got %v", c.Name, c.NameLocalizations)
+		for cname, loc := range choiceLocs {
+			if loc != nil {
+				t.Errorf("choice %q NameLocalizations expected nil, got %v", cname, loc)
 			}
 		}
 	}
@@ -690,7 +720,7 @@ func TestEditOptionOnlyOnEditCapableCommands(t *testing.T) {
 		}
 		has := false
 		for _, o := range def.Options {
-			if o.Name == "edit" {
+			if o.OptionName() == "edit" {
 				has = true
 			}
 		}

@@ -1,4 +1,5 @@
 {
+  "type": 1,
   "name": "info",
   "description": "Show your bot registration info",
   "options": [
@@ -6,63 +7,36 @@
       "type": 1,
       "name": "pokemon",
       "description": "Show pokemon info",
-      "channel_types": null,
-      "required": false,
       "options": [
         {
           "type": 3,
           "name": "name",
           "description": "Pokemon name or dex id",
-          "channel_types": null,
-          "required": true,
-          "options": null,
-          "autocomplete": false,
-          "choices": null
+          "required": true
         }
-      ],
-      "autocomplete": false,
-      "choices": null
+      ]
     },
     {
       "type": 1,
       "name": "rarity",
-      "description": "Show rarity tiers",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
-      "choices": null
+      "description": "Show rarity tiers"
     },
     {
       "type": 1,
       "name": "shiny",
-      "description": "Show shiny rates",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
-      "choices": null
+      "description": "Show shiny rates"
     },
     {
       "type": 1,
       "name": "weather",
       "description": "Show current weather",
-      "channel_types": null,
-      "required": false,
       "options": [
         {
           "type": 3,
           "name": "coords",
-          "description": "lat,lon (optional)",
-          "channel_types": null,
-          "required": false,
-          "options": null,
-          "autocomplete": false,
-          "choices": null
+          "description": "lat,lon (optional)"
         }
-      ],
-      "autocomplete": false,
-      "choices": null
+      ]
     }
   ]
 }

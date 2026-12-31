@@ -4,8 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
-
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/config"
 	"github.com/pokemon/poracleng/processor/internal/gamedata"
@@ -41,13 +39,13 @@ func TestPrependActivePokemon_BoostsFirst(t *testing.T) {
 	if len(out) == 0 {
 		t.Fatal("expected non-empty output")
 	}
-	if out[0].Name != "Mewtwo" {
-		t.Errorf("first choice = %q, want Mewtwo (active ID 150 prepended)", out[0].Name)
+	if out[0].Label != "Mewtwo" {
+		t.Errorf("first choice = %q, want Mewtwo (active ID 150 prepended)", out[0].Label)
 	}
 	// Dedup: Mewtwo must only appear once even though base also contains it.
 	count := 0
 	for _, c := range out {
-		if c.Name == "Mewtwo" {
+		if c.Label == "Mewtwo" {
 			count++
 		}
 	}
@@ -73,7 +71,7 @@ func TestPrependActivePokemon_UnknownIDSkipped(t *testing.T) {
 	base := Pokemon(context.Background(), deps, "", "en")
 	out := PrependActivePokemon(base, deps, []int{99999}, "en")
 	for _, c := range out {
-		if c.Name == "" {
+		if c.Label == "" {
 			t.Errorf("empty name leaked from skip path: %+v", out)
 		}
 	}
@@ -105,17 +103,17 @@ func TestPrependActiveItems_BoostsFirst(t *testing.T) {
 	if len(out) == 0 {
 		t.Fatal("expected non-empty output")
 	}
-	if out[0].Name != "Golden Razz Berry" {
-		t.Errorf("first = %q, want Golden Razz Berry", out[0].Name)
+	if out[0].Label != "Golden Razz Berry" {
+		t.Errorf("first = %q, want Golden Razz Berry", out[0].Label)
 	}
 	// Value contract for Item autocomplete: same as Label.
-	if v, _ := out[0].Value.(string); v != "Golden Razz Berry" {
+	if v := out[0].Value; v != "Golden Razz Berry" {
 		t.Errorf("Value=%v, want 'Golden Razz Berry' (same as Label)", out[0].Value)
 	}
 	// Dedup: must only appear once.
 	count := 0
 	for _, c := range out {
-		if c.Name == "Golden Razz Berry" {
+		if c.Label == "Golden Razz Berry" {
 			count++
 		}
 	}
@@ -161,16 +159,16 @@ func TestPrependActiveGrunts_BoostsFirst(t *testing.T) {
 	if len(out) == 0 {
 		t.Fatal("expected non-empty output")
 	}
-	if out[0].Name != "Water Grunt" {
-		t.Errorf("first = %q, want 'Water Grunt' (TypeID 11)", out[0].Name)
+	if out[0].Label != "Water Grunt" {
+		t.Errorf("first = %q, want 'Water Grunt' (TypeID 11)", out[0].Label)
 	}
-	if v, _ := out[0].Value.(string); v != "water" {
+	if v := out[0].Value; v != "water" {
 		t.Errorf("Value=%v, want 'water' (canonical English)", out[0].Value)
 	}
 	// Dedup: only one Water Grunt even though base contains it too.
 	count := 0
 	for _, c := range out {
-		if c.Name == "Water Grunt" {
+		if c.Label == "Water Grunt" {
 			count++
 		}
 	}
@@ -185,7 +183,7 @@ func TestPrependActiveGrunts_UnknownTypeIDSkipped(t *testing.T) {
 	base := Grunt(context.Background(), deps, "", "en")
 	out := PrependActiveGrunts(base, deps, []int{9999}, "en")
 	for _, c := range out {
-		if c.Name == "" {
+		if c.Label == "" {
 			t.Errorf("empty name from skip path: %+v", out)
 		}
 	}
@@ -212,24 +210,24 @@ func TestRecentActivity_BoostIntegration(t *testing.T) {
 
 	base := Pokemon(context.Background(), deps, "", "en")
 	out := PrependActivePokemon(base, deps, deps.RecentActivity.ActiveMaxBattleBosses(), "en")
-	if len(out) == 0 || out[0].Name != "Mewtwo" {
+	if len(out) == 0 || out[0].Label != "Mewtwo" {
 		t.Errorf("expected Mewtwo first via RecentActivity, got %+v", choiceNames(out))
 	}
 }
 
-func choiceNames(c []*discordgo.ApplicationCommandOptionChoice) []string {
+func choiceNames(c []Choice) []string {
 	out := make([]string, 0, len(c))
 	for _, x := range c {
-		out = append(out, x.Name)
+		out = append(out, x.Label)
 	}
 	return out
 }
 
-func firstName(c []*discordgo.ApplicationCommandOptionChoice) string {
+func firstName(c []Choice) string {
 	if len(c) == 0 {
 		return "<empty>"
 	}
-	return c[0].Name
+	return c[0].Label
 }
 
 func costumeFormBoostDeps(t *testing.T) *bot.BotDeps {
@@ -262,7 +260,7 @@ func TestPrependRecentCostumes_BoostsFirstAndDedups(t *testing.T) {
 	// Use id 1 ("Holiday 2016"), which sorts AFTER "Flying" alphabetically, so
 	// seeing it first proves the boost (not just alphabetical order).
 	out := PrependRecentCostumes(base, deps, []int{1}, "en")
-	if len(out) == 0 || out[0].Name != "Holiday 2016" {
+	if len(out) == 0 || out[0].Label != "Holiday 2016" {
 		t.Fatalf("first = %+v, want Holiday 2016 (recent id 1 prepended)", firstName(out))
 	}
 	count := 0
@@ -289,7 +287,7 @@ func TestPrependRecentForms_BoostsFirstAndDedups(t *testing.T) {
 	deps := costumeFormBoostDeps(t)
 	base := Form(context.Background(), deps, "pikachu", "", "en")
 	out := PrependRecentForms(base, deps, []int{680}, "en")
-	if len(out) == 0 || out[0].Name != "Winter 2023" {
+	if len(out) == 0 || out[0].Label != "Winter 2023" {
 		t.Fatalf("first = %+v, want Winter 2023 (recent form 680 prepended)", firstName(out))
 	}
 	count := 0

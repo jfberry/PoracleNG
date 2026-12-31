@@ -29,25 +29,29 @@ platform = "discord"
 language = "en"
 description = "Compact monster card with PVP, map, coord and mute buttons (TOML form)"
 
-template = """
+template = '''
 {
   "embed": {
     "title": "{{round iv}}% {{fullName}} cp:{{cp}} L:{{level}} {{atk}}/{{def}}/{{sta}} {{{boostWeatherEmoji}}}",
     "color": "{{ivColor}}",
     "thumbnail": { "url": "{{{imgUrl}}}" },
-    "description": "End: {{time}} ({{tthm}}m {{tths}}s)\\nquick: {{quickMoveName}} · charge: {{chargeMoveName}}",
+    "description": "End: {{time}} ({{tthm}}m {{tths}}s)\nquick: {{quickMoveName}} · charge: {{chargeMoveName}}",
     "image": { "url": "{{{staticMap}}}" }
   }
 }
-"""
+'''
 
   # Inline response template — only attached when the encounter has
   # PVP data, via show_if = "{{pvpAvailable}}" evaluated against the
   # resolved view at render time.
   #
-  # Body lines and the closing `"""` are at column 0 on purpose. TOML
-  # triple-quoted strings preserve content literally, including any
-  # whitespace before the closing fence — indenting either would
+  # Bodies use TOML literal strings (triple single quotes): nothing in
+  # them is an escape, so JSON escapes such as \n are written exactly as
+  # they would be in a .json file. (In a triple double-quoted string TOML
+  # would turn \n into a real newline and break the JSON.)
+  #
+  # Body lines and the closing fence are at column 0 on purpose. TOML
+  # multi-line strings keep any whitespace before the closing fence — indenting either would
   # silently inject leading/trailing spaces into the parsed template.
   # The config editor's TOML writer emits in this canonical form for
   # the same reason; matching it here means a save round-trip leaves
@@ -57,7 +61,7 @@ template = """
   label = "Show PVP details"
   style = "secondary"
   show_if = "{{pvpAvailable}}"
-  response_template_inline = """
+  response_template_inline = '''
 {
   "embed": {
     "title": "PVP rankings for {{fullName}}",
@@ -66,28 +70,28 @@ template = """
       {{#if pvpLittle}}
       {
         "name": "Little league",
-        "value": "{{#each pvpLittle}}#{{rank}} {{fullName}} @{{cp}}CP (Lvl. {{levelWithCap}})\\n{{/each}}",
+        "value": "{{#each pvpLittle}}#{{rank}} {{fullName}} @{{cp}}CP (Lvl. {{levelWithCap}})\n{{/each}}",
         "inline": false
       }{{#if pvpGreat}},{{/if}}{{#if pvpUltra}}{{#unless pvpGreat}},{{/unless}}{{/if}}
       {{/if}}
       {{#if pvpGreat}}
       {
         "name": "Great league",
-        "value": "{{#each pvpGreat}}#{{rank}} {{fullName}} @{{cp}}CP (Lvl. {{levelWithCap}})\\n{{/each}}",
+        "value": "{{#each pvpGreat}}#{{rank}} {{fullName}} @{{cp}}CP (Lvl. {{levelWithCap}})\n{{/each}}",
         "inline": false
       }{{#if pvpUltra}},{{/if}}
       {{/if}}
       {{#if pvpUltra}}
       {
         "name": "Ultra league",
-        "value": "{{#each pvpUltra}}#{{rank}} {{fullName}} @{{cp}}CP (Lvl. {{levelWithCap}})\\n{{/each}}",
+        "value": "{{#each pvpUltra}}#{{rank}} {{fullName}} @{{cp}}CP (Lvl. {{levelWithCap}})\n{{/each}}",
         "inline": false
       }
       {{/if}}
     ]
   }
 }
-"""
+'''
 
   # Map links — pulled out of the main card so channel viewers don't
   # see exact coordinates by default. visible_to: registered means
@@ -101,14 +105,14 @@ template = """
   label = "Show map links"
   style = "primary"
   visible_to = "registered"
-  response_template_inline = """
+  response_template_inline = '''
 {
   "embed": {
     "title": "Location",
-    "description": "{{{addr}}}\\n[Google]({{{googleMapUrl}}}) · [Apple]({{{appleMapUrl}}}) · [Waze]({{{wazeMapUrl}}})"
+    "description": "{{{addr}}}\n[Google]({{{googleMapUrl}}}) · [Apple]({{{appleMapUrl}}}) · [Waze]({{{wazeMapUrl}}})"
   }
 }
-"""
+'''
 
   # Plain-text response — handy one-liner. Single-line response_text
   # skips JSON parsing entirely; the Handlebars output goes straight

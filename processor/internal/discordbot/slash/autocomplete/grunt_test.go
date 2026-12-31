@@ -46,7 +46,7 @@ func TestGrunt_EmptyFocusedReturnsAllCategories(t *testing.T) {
 	}
 	names := map[string]bool{}
 	for _, c := range out {
-		names[c.Name] = true
+		names[c.Label] = true
 	}
 	for _, want := range []string{"Everything", "Giovanni", "Fire Grunt", "Water Grunt"} {
 		if !names[want] {
@@ -65,10 +65,10 @@ func TestGrunt_EmptyFocusedReturnsAllCategories(t *testing.T) {
 func TestGrunt_TypedFilter(t *testing.T) {
 	deps := gruntTestDeps(t)
 	out := Grunt(context.Background(), deps, "giov", "en")
-	if len(out) != 1 || out[0].Name != "Giovanni" {
+	if len(out) != 1 || out[0].Label != "Giovanni" {
 		t.Errorf("expected single Giovanni for 'giov' filter, got %+v", out)
 	}
-	if v, _ := out[0].Value.(string); v != "giovanni" {
+	if v := out[0].Value; v != "giovanni" {
 		t.Errorf("Giovanni value=%q, want lowercase canonical 'giovanni'", v)
 	}
 }
@@ -78,9 +78,9 @@ func TestGrunt_TypeNameValueIsCanonical(t *testing.T) {
 	out := Grunt(context.Background(), deps, "fire", "en")
 	found := false
 	for _, c := range out {
-		if c.Name == "Fire Grunt" {
+		if c.Label == "Fire Grunt" {
 			found = true
-			if v, _ := c.Value.(string); v != "fire" {
+			if v := c.Value; v != "fire" {
 				t.Errorf("Fire Grunt value=%q, want 'fire' (text bot's canonical type name)", v)
 			}
 		}
@@ -97,7 +97,7 @@ func TestGrunt_CategoryOrdering(t *testing.T) {
 	out := Grunt(context.Background(), deps, "", "en")
 	firstBoss, firstType := -1, -1
 	for i, c := range out {
-		switch c.Name {
+		switch c.Label {
 		case "Giovanni":
 			if firstBoss == -1 {
 				firstBoss = i
@@ -124,7 +124,7 @@ func TestIncidentType_ListsPokestopEvents(t *testing.T) {
 	}
 	names := map[string]bool{}
 	for _, c := range out {
-		names[c.Name] = true
+		names[c.Label] = true
 	}
 	if !names["Kecleon"] || !names["Showcase"] {
 		t.Errorf("expected Kecleon + Showcase, got %+v", names)
@@ -134,10 +134,10 @@ func TestIncidentType_ListsPokestopEvents(t *testing.T) {
 func TestIncidentType_SubstringFilter(t *testing.T) {
 	deps := gruntTestDeps(t)
 	out := IncidentType(context.Background(), deps, "kec", "en")
-	if len(out) != 1 || out[0].Name != "Kecleon" {
+	if len(out) != 1 || out[0].Label != "Kecleon" {
 		t.Errorf("expected only Kecleon for 'kec', got %+v", out)
 	}
-	if v, _ := out[0].Value.(string); v != "kecleon" {
+	if v := out[0].Value; v != "kecleon" {
 		t.Errorf("value=%q, want 'kecleon'", v)
 	}
 }
@@ -164,8 +164,8 @@ func TestGrunt_GenderOptionDoesNotLeakIntoGruntChoices(t *testing.T) {
 	deps := gruntTestDeps(t)
 	out := Grunt(context.Background(), deps, "", "en")
 	for _, c := range out {
-		if strings.Contains(strings.ToLower(c.Name), "male") || strings.Contains(strings.ToLower(c.Name), "female") {
-			t.Errorf("gender leaked into grunt_type choice %q", c.Name)
+		if strings.Contains(strings.ToLower(c.Label), "male") || strings.Contains(strings.ToLower(c.Label), "female") {
+			t.Errorf("gender leaked into grunt_type choice %q", c.Label)
 		}
 	}
 }

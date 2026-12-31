@@ -5,10 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
-
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/mappers"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 // TestSlashTextParity exercises each parity fixture through the slash mapper
@@ -30,7 +29,7 @@ func TestSlashTextParity(t *testing.T) {
 			if mapper == nil {
 				t.Fatalf("no mapper for %q", fix.Slash.Name)
 			}
-			tokens, err := mapper(optionsFromMap(fix.Slash.Options))
+			tokens, err := mapper(invocationFromMap(fix.Slash.Options))
 			if err != nil {
 				t.Fatalf("mapper error: %v", err)
 			}
@@ -39,216 +38,92 @@ func TestSlashTextParity(t *testing.T) {
 	}
 }
 
-// optionsFromMap converts a YAML option map into the discordgo option slice
-// shape the mappers expect.
+// invocationFromMap converts a YAML option map into the flat Invocation the
+// mappers consume.
 //
 // Encoding conventions:
 //
-//   - A top-level option key "foo" with a scalar value becomes a flat
-//     option of inferred type.
-//   - A dotted key "sub.opt" denotes a SubCommand option named "sub" with
-//     a child option named "opt". Multiple dotted keys sharing a prefix
-//     collect under the same SubCommand.
-//   - A double-dotted key "group.sub.opt" denotes a SubCommandGroup option
-//     named "group" with a SubCommand "sub" with a child option "opt"
-//     (used by /summary).
-//   - A key whose string value is exactly "_bare" denotes a bare
-//     SubCommand option (no children). Used for /area show, /profile list.
-//   - A double-dotted key "group.sub" with value "_bare" denotes a bare
-//     sub-command nested under a SubCommandGroup.
+//   - A top-level key "foo" with a scalar value is a leaf option of
+//     inferred type.
+//   - A dotted key "sub.opt" is option "opt" of sub-command "sub".
+//   - A double-dotted key "group.sub.opt" is option "opt" of sub-command
+//     "sub" in sub-command group "group" (used by /summary).
+//   - A key whose string value is exactly "_bare" is a bare sub-command
+//     (no options). Used for /area show, /profile list.
+//   - A key "group.sub" with value "_bare" is a bare sub-command nested
+//     under a group.
 //
 // Type inference for scalar values follows YAML unmarshal defaults:
-//   - bool → ApplicationCommandOptionBoolean
-//   - int / int64 / float64 → ApplicationCommandOptionInteger
-//     (value stored as float64 because discordgo's IntValue() panics on
-//     anything that isn't float64 inside Value).
-//   - string → ApplicationCommandOptionString
+//   - bool -> OptionBoolean
+//   - int / int64 / float64 -> OptionInteger
+//   - string -> OptionString
 //
-// SubCommand and SubCommandGroup options are sorted to the front of the
-// returned slice so opts[0] is the sub-command (or group) for
-// sub-command-aware mappers (area, profile, untrack, summary).
-func optionsFromMap(m map[string]any) []*discordgo.ApplicationCommandInteractionDataOption {
-	if len(m) == 0 {
-		return nil
-	}
-
-	// Deterministic iteration so any future order-sensitive mapper has a
-	// stable input.
+// The fixtures name at most one sub-command, so the first group and sub
+// found (keys are walked in sorted order) set Group and Sub.
+func invocationFromMap(m map[string]any) slashopt.Invocation {
+	inv := slashopt.Invocation{Options: map[string]slashopt.Value{}}
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 
-	// First pass: detect which top-level names are SubCommandGroups by
-	// looking for either:
-	//   - a key with 2 dots ("group.sub.opt"), or
-	//   - a 1-dot key whose value is "_bare" ("group.sub" → bare sub
-	//     inside a group; the only valid interpretation of a 2-segment
-	//     key with a _bare value, because flat SubCommands don't have
-	//     bare leaf options).
-	groupNames := map[string]bool{}
-	for _, k := range keys {
-		dots := strings.Count(k, ".")
-		if dots >= 2 {
-			groupNames[k[:strings.IndexByte(k, '.')]] = true
-			continue
-		}
-		if dots == 1 {
-			if s, ok := m[k].(string); ok && s == "_bare" {
-				groupNames[k[:strings.IndexByte(k, '.')]] = true
-			}
-		}
-	}
-
-	subs := map[string][]*discordgo.ApplicationCommandInteractionDataOption{}
-	bareSubs := map[string]bool{}
-	// Two-level: group → sub-command → its children (or empty for bare).
-	groups := map[string]map[string][]*discordgo.ApplicationCommandInteractionDataOption{}
-	groupBare := map[string]map[string]bool{}
-	var flat []*discordgo.ApplicationCommandInteractionDataOption
-
 	for _, k := range keys {
 		v := m[k]
-		isBare := false
+		bare := false
 		if s, ok := v.(string); ok && s == "_bare" {
-			isBare = true
+			bare = true
 		}
-		dots := strings.Count(k, ".")
-		switch dots {
-		case 0:
-			if isBare {
-				bareSubs[k] = true
-			} else {
-				flat = append(flat, buildOption(k, v))
-			}
-		case 1:
-			parts := strings.SplitN(k, ".", 2)
-			topName, child := parts[0], parts[1]
-			if groupNames[topName] {
-				// Bare sub-command nested in a SubCommandGroup.
-				if _, ok := groupBare[topName]; !ok {
-					groupBare[topName] = map[string]bool{}
-				}
-				groupBare[topName][child] = true
-			} else {
-				subs[topName] = append(subs[topName], buildOption(child, v))
-			}
+		parts := strings.Split(k, ".")
+		switch {
+		case len(parts) >= 3:
+			// group.sub.opt
+			setScope(&inv, parts[0], parts[1])
+			inv.Options[parts[2]] = buildValue(v)
+		case len(parts) == 2 && bare:
+			// Either a bare sub-command inside a group ("group.sub"), or a
+			// bare top-level sub-command written with a dot. The fixtures
+			// only use the former.
+			setScope(&inv, parts[0], parts[1])
+		case len(parts) == 2:
+			setScope(&inv, "", parts[0])
+			inv.Options[parts[1]] = buildValue(v)
+		case bare:
+			setScope(&inv, "", k)
 		default:
-			parts := strings.SplitN(k, ".", 3)
-			group, sub, opt := parts[0], parts[1], parts[2]
-			if _, ok := groups[group]; !ok {
-				groups[group] = map[string][]*discordgo.ApplicationCommandInteractionDataOption{}
-			}
-			groups[group][sub] = append(groups[group][sub], buildOption(opt, v))
+			inv.Options[k] = buildValue(v)
 		}
 	}
-
-	// Build a stable sub-command order: dotted-key subs alphabetically,
-	// then bare subs alphabetically, then groups alphabetically.
-	subOrder := make([]string, 0, len(subs))
-	for s := range subs {
-		subOrder = append(subOrder, s)
-	}
-	sort.Strings(subOrder)
-	var subOpts []*discordgo.ApplicationCommandInteractionDataOption
-	for _, name := range subOrder {
-		children := subs[name]
-		sort.SliceStable(children, func(i, j int) bool { return children[i].Name < children[j].Name })
-		subOpts = append(subOpts, &discordgo.ApplicationCommandInteractionDataOption{
-			Name:    name,
-			Type:    discordgo.ApplicationCommandOptionSubCommand,
-			Options: children,
-		})
-	}
-	bareNames := make([]string, 0, len(bareSubs))
-	for s := range bareSubs {
-		bareNames = append(bareNames, s)
-	}
-	sort.Strings(bareNames)
-	for _, name := range bareNames {
-		subOpts = append(subOpts, &discordgo.ApplicationCommandInteractionDataOption{
-			Name: name,
-			Type: discordgo.ApplicationCommandOptionSubCommand,
-		})
-	}
-
-	// SubCommandGroups: combine option-bearing + bare children per group.
-	groupOrder := make([]string, 0, len(groupNames))
-	for g := range groupNames {
-		groupOrder = append(groupOrder, g)
-	}
-	sort.Strings(groupOrder)
-	for _, gName := range groupOrder {
-		var children []*discordgo.ApplicationCommandInteractionDataOption
-		seen := map[string]bool{}
-
-		subWithOpts := make([]string, 0, len(groups[gName]))
-		for s := range groups[gName] {
-			subWithOpts = append(subWithOpts, s)
-		}
-		sort.Strings(subWithOpts)
-		for _, sName := range subWithOpts {
-			subChildren := groups[gName][sName]
-			sort.SliceStable(subChildren, func(i, j int) bool { return subChildren[i].Name < subChildren[j].Name })
-			children = append(children, &discordgo.ApplicationCommandInteractionDataOption{
-				Name:    sName,
-				Type:    discordgo.ApplicationCommandOptionSubCommand,
-				Options: subChildren,
-			})
-			seen[sName] = true
-		}
-		bareInGroup := make([]string, 0, len(groupBare[gName]))
-		for s := range groupBare[gName] {
-			if !seen[s] {
-				bareInGroup = append(bareInGroup, s)
-			}
-		}
-		sort.Strings(bareInGroup)
-		for _, sName := range bareInGroup {
-			children = append(children, &discordgo.ApplicationCommandInteractionDataOption{
-				Name: sName,
-				Type: discordgo.ApplicationCommandOptionSubCommand,
-			})
-		}
-		subOpts = append(subOpts, &discordgo.ApplicationCommandInteractionDataOption{
-			Name:    gName,
-			Type:    discordgo.ApplicationCommandOptionSubCommandGroup,
-			Options: children,
-		})
-	}
-
-	// SubCommand options first, then flat options.
-	return append(subOpts, flat...)
+	return inv
 }
 
-// buildOption infers an option type from a value's Go type and produces the
-// matching discordgo option struct.
-func buildOption(name string, v any) *discordgo.ApplicationCommandInteractionDataOption {
-	opt := &discordgo.ApplicationCommandInteractionDataOption{Name: name}
+// setScope records the first group / sub-command seen.
+func setScope(inv *slashopt.Invocation, group, sub string) {
+	if inv.Group == "" {
+		inv.Group = group
+	}
+	if inv.Sub == "" {
+		inv.Sub = sub
+	}
+}
+
+// buildValue infers an option type from a value's Go type.
+func buildValue(v any) slashopt.Value {
 	switch val := v.(type) {
 	case bool:
-		opt.Type = discordgo.ApplicationCommandOptionBoolean
-		opt.Value = val
+		return slashopt.Value{Type: slashopt.OptionBoolean, Bool: val}
 	case int:
-		opt.Type = discordgo.ApplicationCommandOptionInteger
-		opt.Value = float64(val)
+		return slashopt.Value{Type: slashopt.OptionInteger, Num: float64(val)}
 	case int64:
-		opt.Type = discordgo.ApplicationCommandOptionInteger
-		opt.Value = float64(val)
+		return slashopt.Value{Type: slashopt.OptionInteger, Num: float64(val)}
 	case float64:
-		opt.Type = discordgo.ApplicationCommandOptionInteger
-		opt.Value = val
+		return slashopt.Value{Type: slashopt.OptionInteger, Num: val}
 	case string:
-		opt.Type = discordgo.ApplicationCommandOptionString
-		opt.Value = val
-	default:
-		// Fall back to string with empty value rather than dropping the
-		// option silently — surfaces fixture authoring mistakes.
-		opt.Type = discordgo.ApplicationCommandOptionString
-		opt.Value = ""
+		return slashopt.Value{Type: slashopt.OptionString, Str: val}
 	}
-	return opt
+	// Fall back to an empty string rather than dropping the option
+	// silently — surfaces fixture authoring mistakes.
+	return slashopt.Value{Type: slashopt.OptionString}
 }
 
 // assertTokensEqual compares two token slices as multisets (order-insensitive)

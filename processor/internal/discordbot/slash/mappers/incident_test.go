@@ -4,11 +4,11 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 func TestIncidentMapperTypeRequired(t *testing.T) {
-	_, err := Incident(nil)
+	_, err := Incident(slashopt.Invocation{})
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected *MapperError, got %T", err)
@@ -19,9 +19,9 @@ func TestIncidentMapperTypeRequired(t *testing.T) {
 }
 
 func TestIncidentMapperTypeOnly(t *testing.T) {
-	tokens, err := Incident([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Incident(opts{
 		sopt("type", "kecleon"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,11 +31,11 @@ func TestIncidentMapperTypeOnly(t *testing.T) {
 }
 
 func TestIncidentMapperLocationAreas(t *testing.T) {
-	tokens, err := Incident([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Incident(opts{
 		sopt("type", "kecleon"),
 		sopt("location", "Home"),
 		sopt("areas", "city"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}

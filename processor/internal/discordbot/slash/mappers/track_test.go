@@ -6,38 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
-// helper: build a string option
-func sopt(name, val string) *discordgo.ApplicationCommandInteractionDataOption {
-	return &discordgo.ApplicationCommandInteractionDataOption{
-		Name:  name,
-		Type:  discordgo.ApplicationCommandOptionString,
-		Value: val,
-	}
-}
-
-// helper: build an int option (Value must be float64 for IntValue cast).
-func iopt(name string, val int) *discordgo.ApplicationCommandInteractionDataOption {
-	return &discordgo.ApplicationCommandInteractionDataOption{
-		Name:  name,
-		Type:  discordgo.ApplicationCommandOptionInteger,
-		Value: float64(val),
-	}
-}
-
-// helper: build a bool option
-func bopt(name string, val bool) *discordgo.ApplicationCommandInteractionDataOption {
-	return &discordgo.ApplicationCommandInteractionDataOption{
-		Name:  name,
-		Type:  discordgo.ApplicationCommandOptionBoolean,
-		Value: val,
-	}
-}
-
 func TestTrackMapperMissingPokemon(t *testing.T) {
-	_, err := Track(nil)
+	_, err := Track(slashopt.Invocation{})
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected *MapperError, got %T (%v)", err, err)
@@ -48,14 +21,14 @@ func TestTrackMapperMissingPokemon(t *testing.T) {
 }
 
 func TestTrackMapperEmptyPokemonString(t *testing.T) {
-	_, err := Track([]*discordgo.ApplicationCommandInteractionDataOption{sopt("pokemon", "")})
+	_, err := Track(opts{sopt("pokemon", "")}.inv())
 	if _, ok := err.(*MapperError); !ok {
 		t.Fatalf("expected MapperError for empty pokemon, got %v", err)
 	}
 }
 
 func TestTrackMapperPokemonOnly(t *testing.T) {
-	tokens, err := Track([]*discordgo.ApplicationCommandInteractionDataOption{sopt("pokemon", "25")})
+	tokens, err := Track(opts{sopt("pokemon", "25")}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +40,7 @@ func TestTrackMapperPokemonOnly(t *testing.T) {
 
 func TestTrackMapperPokemonLowercased(t *testing.T) {
 	// "Everything" picker value gets lowercased to "everything" token.
-	tokens, err := Track([]*discordgo.ApplicationCommandInteractionDataOption{sopt("pokemon", "Everything")})
+	tokens, err := Track(opts{sopt("pokemon", "Everything")}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,10 +50,10 @@ func TestTrackMapperPokemonLowercased(t *testing.T) {
 }
 
 func TestTrackMapperIV(t *testing.T) {
-	tokens, _ := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Track(opts{
 		sopt("pokemon", "25"),
 		sopt("iv", "100"),
-	})
+	}.inv())
 	want := []string{"25", "iv100"}
 	if !reflect.DeepEqual(tokens, want) {
 		t.Errorf("tokens=%v want %v", tokens, want)
@@ -89,22 +62,22 @@ func TestTrackMapperIV(t *testing.T) {
 
 func TestTrackMapperIVEmptyOmitted(t *testing.T) {
 	// Empty iv option drops the token.
-	tokens, _ := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Track(opts{
 		sopt("pokemon", "25"),
 		sopt("iv", ""),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"25"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
 }
 
 func TestTrackMapperPVPRanks(t *testing.T) {
-	tokens, _ := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Track(opts{
 		sopt("pokemon", "25"),
 		iopt("great_rank", 5),
 		iopt("ultra_rank", 10),
 		iopt("little_rank", 3),
-	})
+	}.inv())
 	want := []string{"25", "great5", "ultra10", "little3"}
 	if !reflect.DeepEqual(tokens, want) {
 		t.Errorf("tokens=%v want %v", tokens, want)
@@ -113,20 +86,20 @@ func TestTrackMapperPVPRanks(t *testing.T) {
 
 func TestTrackMapperPVPRankZeroOmitted(t *testing.T) {
 	// Zero rank is "not set" — produce no token.
-	tokens, _ := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Track(opts{
 		sopt("pokemon", "25"),
 		iopt("great_rank", 0),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"25"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
 }
 
 func TestTrackMapperDistance(t *testing.T) {
-	tokens, _ := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Track(opts{
 		sopt("pokemon", "25"),
 		iopt("distance", 500),
-	})
+	}.inv())
 	want := []string{"25", "d500"}
 	if !reflect.DeepEqual(tokens, want) {
 		t.Errorf("tokens=%v want %v", tokens, want)
@@ -134,20 +107,20 @@ func TestTrackMapperDistance(t *testing.T) {
 }
 
 func TestTrackMapperDistanceZeroOmitted(t *testing.T) {
-	tokens, _ := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Track(opts{
 		sopt("pokemon", "25"),
 		iopt("distance", 0),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"25"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
 }
 
 func TestTrackMapperClean(t *testing.T) {
-	tokens, _ := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Track(opts{
 		sopt("pokemon", "25"),
 		bopt("clean", true),
-	})
+	}.inv())
 	want := []string{"25", "clean"}
 	if !reflect.DeepEqual(tokens, want) {
 		t.Errorf("tokens=%v want %v", tokens, want)
@@ -155,20 +128,20 @@ func TestTrackMapperClean(t *testing.T) {
 }
 
 func TestTrackMapperCleanFalseOmitted(t *testing.T) {
-	tokens, _ := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Track(opts{
 		sopt("pokemon", "25"),
 		bopt("clean", false),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"25"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
 }
 
 func TestTrackMapperTemplate(t *testing.T) {
-	tokens, _ := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Track(opts{
 		sopt("pokemon", "25"),
 		sopt("template", "fancy"),
-	})
+	}.inv())
 	want := []string{"25", "template:fancy"}
 	if !reflect.DeepEqual(tokens, want) {
 		t.Errorf("tokens=%v want %v", tokens, want)
@@ -176,10 +149,10 @@ func TestTrackMapperTemplate(t *testing.T) {
 }
 
 func TestTrackMapperForm(t *testing.T) {
-	tokens, _ := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Track(opts{
 		sopt("pokemon", "25"),
 		sopt("form", "alola"),
-	})
+	}.inv())
 	want := []string{"25", "form:alola"}
 	if !reflect.DeepEqual(tokens, want) {
 		t.Errorf("tokens=%v want %v", tokens, want)
@@ -187,10 +160,10 @@ func TestTrackMapperForm(t *testing.T) {
 }
 
 func TestTrackMapperCostume(t *testing.T) {
-	tokens, _ := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Track(opts{
 		sopt("pokemon", "25"),
 		sopt("costume", "1"),
-	})
+	}.inv())
 	want := []string{"25", "costume:1"}
 	if !reflect.DeepEqual(tokens, want) {
 		t.Errorf("tokens=%v want %v", tokens, want)
@@ -198,20 +171,20 @@ func TestTrackMapperCostume(t *testing.T) {
 }
 
 func TestTrackMapperCostumeEmptyOmitted(t *testing.T) {
-	tokens, _ := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Track(opts{
 		sopt("pokemon", "25"),
 		sopt("costume", ""),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"25"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
 }
 
 func TestTrackMapperSize(t *testing.T) {
-	tokens, _ := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Track(opts{
 		sopt("pokemon", "25"),
 		sopt("size", "xxl"),
-	})
+	}.inv())
 	want := []string{"25", "size:xxl"}
 	if !reflect.DeepEqual(tokens, want) {
 		t.Errorf("tokens=%v want %v", tokens, want)
@@ -220,17 +193,17 @@ func TestTrackMapperSize(t *testing.T) {
 
 func TestTrackMapperSizeAllOmitted(t *testing.T) {
 	// "all" is the catch-all and must not emit a size token.
-	tokens, _ := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Track(opts{
 		sopt("pokemon", "25"),
 		sopt("size", "all"),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"25"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
 }
 
 func TestTrackMapperAllOptions(t *testing.T) {
-	tokens, err := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Track(opts{
 		sopt("pokemon", "25"),
 		sopt("iv", "95"),
 		iopt("great_rank", 5),
@@ -242,7 +215,7 @@ func TestTrackMapperAllOptions(t *testing.T) {
 		sopt("form", "alola"),
 		sopt("costume", "1"),
 		sopt("size", "xl"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,12 +226,12 @@ func TestTrackMapperAllOptions(t *testing.T) {
 }
 
 func TestTrackMapperLocationAreas(t *testing.T) {
-	tokens, err := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Track(opts{
 		sopt("pokemon", "25"),
 		iopt("distance", 500),
 		sopt("location", "Home"),
 		sopt("areas", "berlin,munich"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,10 +243,10 @@ func TestTrackMapperLocationAreas(t *testing.T) {
 
 func TestTrackMapperLocationEmpty(t *testing.T) {
 	// Empty location option produces no token.
-	tokens, _ := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Track(opts{
 		sopt("pokemon", "25"),
 		sopt("location", ""),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"25"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
@@ -297,10 +270,10 @@ func TestLookupTrack(t *testing.T) {
 // translation, so a capitalised value silently failed to resolve and aborted
 // the command with msg.form_not_found.
 func TestTrackMapperLowercasesForm(t *testing.T) {
-	tokens, err := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Track(opts{
 		sopt("pokemon", "Pikachu"),
 		sopt("form", "Alola"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatalf("Track: %v", err)
 	}
@@ -310,10 +283,10 @@ func TestTrackMapperLowercasesForm(t *testing.T) {
 }
 
 func TestTrackMapperLowercasesCostume(t *testing.T) {
-	tokens, err := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Track(opts{
 		sopt("pokemon", "pikachu"),
 		sopt("costume", "Party-Hat"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatalf("Track: %v", err)
 	}
@@ -329,10 +302,10 @@ func TestTrackMapperLowercasesCostume(t *testing.T) {
 func TestTrackMapperRejectsUnparseableIV(t *testing.T) {
 	for _, bad := range []string{"100%", "ninety", "90+", "-", ""} {
 		t.Run(bad, func(t *testing.T) {
-			tokens, err := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+			tokens, err := Track(opts{
 				sopt("pokemon", "pikachu"),
 				sopt("iv", bad),
-			})
+			}.inv())
 			if bad == "" {
 				// Empty is "not supplied" and is skipped, not an error.
 				if err != nil {
@@ -362,10 +335,10 @@ func TestTrackMapperAcceptsValidIV(t *testing.T) {
 		"90-100": "iv90-100",
 		" 95 ":   "iv95",
 	} {
-		tokens, err := Track([]*discordgo.ApplicationCommandInteractionDataOption{
+		tokens, err := Track(opts{
 			sopt("pokemon", "pikachu"),
 			sopt("iv", in),
-		})
+		}.inv())
 		if err != nil {
 			t.Fatalf("iv=%q: %v", in, err)
 		}

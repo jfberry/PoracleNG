@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 // Track maps /track options to text-command tokens for the text bot parser.
@@ -26,8 +26,8 @@ import (
 //
 // Output tokens are lowercase and follow the text bot's argument grammar.
 // Returns a MapperError when the required "pokemon" option is absent.
-func Track(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string, error) {
-	o := flattenOptions(opts)
+func Track(inv slashopt.Invocation) ([]string, error) {
+	o := inv.Options
 	tokens := []string{}
 
 	val := strings.ToLower(getString(o["pokemon"]))
@@ -42,7 +42,7 @@ func Track(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string,
 		// the text parser, so an unparseable value would reach ArgMatcher
 		// verbatim, land in Unrecognized, and abort the WHOLE command with
 		// "Unrecognized: iv100%". Report it instead.
-		if iv := strings.TrimSpace(v.StringValue()); iv != "" {
+		if iv := strings.TrimSpace(v.String()); iv != "" {
 			if !validIVRange(iv) {
 				return nil, &MapperError{Key: "error.slash.track.bad_iv", Args: []any{iv}}
 			}
@@ -51,8 +51,8 @@ func Track(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string,
 	}
 
 	for _, league := range []string{"great", "ultra", "little"} {
-		if opt, ok := o[league+"_rank"]; ok && opt.IntValue() > 0 {
-			tokens = append(tokens, fmt.Sprintf("%s%d", league, opt.IntValue()))
+		if opt, ok := o[league+"_rank"]; ok && opt.Int() > 0 {
+			tokens = append(tokens, fmt.Sprintf("%s%d", league, opt.Int()))
 		}
 	}
 
@@ -63,16 +63,16 @@ func Track(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string,
 	// tokens never pass through the text parser's lowercasing — so normalise
 	// here or a capitalised autocomplete value fails to resolve and aborts the
 	// command.
-	if v, ok := o["form"]; ok && v.StringValue() != "" {
-		tokens = append(tokens, "form:"+strings.ToLower(v.StringValue()))
+	if v, ok := o["form"]; ok && v.String() != "" {
+		tokens = append(tokens, "form:"+strings.ToLower(v.String()))
 	}
 
-	if v, ok := o["costume"]; ok && v.StringValue() != "" {
-		tokens = append(tokens, "costume:"+strings.ToLower(v.StringValue()))
+	if v, ok := o["costume"]; ok && v.String() != "" {
+		tokens = append(tokens, "costume:"+strings.ToLower(v.String()))
 	}
 
 	if v, ok := o["size"]; ok {
-		size := strings.ToLower(v.StringValue())
+		size := strings.ToLower(v.String())
 		if size != "" && size != "all" {
 			tokens = append(tokens, "size:"+size)
 		}

@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/pokemon/poracleng/processor/internal/i18n"
@@ -20,9 +20,9 @@ func buildDefinition(
 	bundle *i18n.Bundle,
 	key string, // e.g. "cmd.track"
 	canonShortName string, // e.g. "track" — used for routing/enable
-	options []*discordgo.ApplicationCommandOption,
-) *discordgo.ApplicationCommand {
-	return &discordgo.ApplicationCommand{
+	options []discord.ApplicationCommandOption,
+) *discord.SlashCommandCreate {
+	return &discord.SlashCommandCreate{
 		Name:                     resolveSlashName(bundle, key, canonShortName),
 		NameLocalizations:        slashNameLocalizations(bundle, key),
 		Description:              slashDescription(bundle, key),
@@ -77,27 +77,27 @@ func slashDescription(bundle *i18n.Bundle, key string) string {
 	return val
 }
 
-// slashNameLocalizations returns a *map[discordgo.Locale]string of localized
+// slashNameLocalizations returns a map[discord.Locale]string of localized
 // command names from the "slash.cmd.<short>" key across loaded locales, or
-// nil when no translations apply. Returning nil is significant: discordgo
-// emits `name_localizations` only when the pointer is non-nil, so this is
-// how we shrink the registered payload when an operator only ships English.
+// nil when no translations apply. The field is omitempty, so nil (or empty)
+// drops `name_localizations` from the payload: this is how we shrink the
+// registered payload when an operator only ships English.
 //
 // Name values are filtered through Discord's slash-name regex via
 // localizationsForKey(validateName=true) so a translator's stray uppercase
 // or whitespace doesn't reject the entire bulk-overwrite call.
-func slashNameLocalizations(bundle *i18n.Bundle, key string) *map[discordgo.Locale]string {
+func slashNameLocalizations(bundle *i18n.Bundle, key string) map[discord.Locale]string {
 	return localizationsForKey(bundle, "slash."+key, true /* validateName */)
 }
 
-// slashDescriptionLocalizations returns a *map[discordgo.Locale]string of
+// slashDescriptionLocalizations returns a map[discord.Locale]string of
 // localized descriptions from the "slash.desc.<short>" key. Same nil-vs-empty
 // semantics as slashNameLocalizations: nil means "field omitted from payload".
 //
 // Descriptions are NOT validated against the name regex — Discord allows
 // arbitrary 1..100-char description text, so we accept whatever the
 // translator provides as long as it is non-empty.
-func slashDescriptionLocalizations(bundle *i18n.Bundle, key string) *map[discordgo.Locale]string {
+func slashDescriptionLocalizations(bundle *i18n.Bundle, key string) map[discord.Locale]string {
 	short := strings.TrimPrefix(key, "cmd.")
 	return localizationsForKey(bundle, "slash.desc."+short, false /* validateName */)
 }
@@ -110,7 +110,7 @@ func slashDescriptionLocalizations(bundle *i18n.Bundle, key string) *map[discord
 // The `enable` list always uses canonical English short names ("track",
 // "raid", ...) regardless of i18n renaming — so an operator's enable
 // config stays valid across language changes.
-func AllDefinitions(bundle *i18n.Bundle, enable []string) []*discordgo.ApplicationCommand {
+func AllDefinitions(bundle *i18n.Bundle, enable []string) []discord.ApplicationCommandCreate {
 	allEnabled := len(enable) == 0
 	enableSet := make(map[string]bool, len(enable))
 	for _, n := range enable {
@@ -118,7 +118,7 @@ func AllDefinitions(bundle *i18n.Bundle, enable []string) []*discordgo.Applicati
 	}
 
 	keys := allCommandKeys()
-	defs := make([]*discordgo.ApplicationCommand, 0, len(keys))
+	defs := make([]discord.ApplicationCommandCreate, 0, len(keys))
 	for _, key := range keys {
 		canon := canonShortName(key)
 		if !allEnabled && !enableSet[canon] {
@@ -128,14 +128,14 @@ func AllDefinitions(bundle *i18n.Bundle, enable []string) []*discordgo.Applicati
 		if def == nil {
 			continue
 		}
-		defs = append(defs, def)
+		defs = append(defs, *def)
 	}
 	return defs
 }
 
 // buildCommandDef dispatches to the per-command builder by key. Returns nil
 // for keys whose implementation has not landed yet — AllDefinitions skips nil.
-func buildCommandDef(bundle *i18n.Bundle, key, canon string) *discordgo.ApplicationCommand {
+func buildCommandDef(bundle *i18n.Bundle, key, canon string) *discord.SlashCommandCreate {
 	switch key {
 	case "cmd.version":
 		return buildDefinition(bundle, key, canon, nil)
@@ -150,9 +150,8 @@ func buildCommandDef(bundle *i18n.Bundle, key, canon string) *discordgo.Applicat
 	case "cmd.help":
 		name, nameLoc := optName(bundle, "help.topic", "topic")
 		desc, descLoc := optDesc(bundle, "help.topic", "Help topic")
-		opts := []*discordgo.ApplicationCommandOption{
-			{
-				Type:                     discordgo.ApplicationCommandOptionString,
+		opts := []discord.ApplicationCommandOption{
+			discord.ApplicationCommandOptionString{
 				Name:                     name,
 				NameLocalizations:        nameLoc,
 				Description:              desc,
@@ -165,9 +164,8 @@ func buildCommandDef(bundle *i18n.Bundle, key, canon string) *discordgo.Applicat
 	case "cmd.language":
 		name, nameLoc := optName(bundle, "language.code", "code")
 		desc, descLoc := optDesc(bundle, "language.code", "Language code")
-		opts := []*discordgo.ApplicationCommandOption{
-			{
-				Type:                     discordgo.ApplicationCommandOptionString,
+		opts := []discord.ApplicationCommandOption{
+			discord.ApplicationCommandOptionString{
 				Name:                     name,
 				NameLocalizations:        nameLoc,
 				Description:              desc,
@@ -218,9 +216,9 @@ func buildCommandDef(bundle *i18n.Bundle, key, canon string) *discordgo.Applicat
 // database UID of the rule the user wants to remove. The sub-command name
 // IS the tracking subtype — both the slash dispatcher (subCommandName)
 // and the autocomplete lister read it directly to scope the choice list.
-func untrackOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
+func untrackOptions(bundle *i18n.Bundle) []discord.ApplicationCommandOption {
 	subs := []string{"pokemon", "raid", "egg", "quest", "invasion", "lure", "nest", "gym", "fort", "maxbattle"}
-	out := make([]*discordgo.ApplicationCommandOption, 0, len(subs))
+	out := make([]discord.ApplicationCommandOption, 0, len(subs))
 	for _, sub := range subs {
 		out = append(out, untrackSub(bundle, sub))
 	}
@@ -232,20 +230,18 @@ func untrackOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
 // only) means there is exactly one Discord UI affordance per tracking type
 // and the operator's mental model stays "pick one of your rules, click
 // remove".
-func untrackSub(bundle *i18n.Bundle, typ string) *discordgo.ApplicationCommandOption {
+func untrackSub(bundle *i18n.Bundle, typ string) discord.ApplicationCommandOptionSubCommand {
 	subName, subNameLoc := optName(bundle, "untrack."+typ, typ)
 	subDesc, subDescLoc := optDesc(bundle, "untrack."+typ, "Remove a "+typ+" tracking rule")
 	trackingName, trackingNameLoc := optName(bundle, "untrack."+typ+".tracking", "tracking")
 	trackingDesc, trackingDescLoc := optDesc(bundle, "untrack."+typ+".tracking", "Pick from your existing "+typ+" tracking rules")
-	return &discordgo.ApplicationCommandOption{
-		Type:                     discordgo.ApplicationCommandOptionSubCommand,
+	return discord.ApplicationCommandOptionSubCommand{
 		Name:                     subName,
 		NameLocalizations:        subNameLoc,
 		Description:              subDesc,
 		DescriptionLocalizations: subDescLoc,
-		Options: []*discordgo.ApplicationCommandOption{
-			{
-				Type:                     discordgo.ApplicationCommandOptionString,
+		Options: []discord.ApplicationCommandOption{
+			discord.ApplicationCommandOptionString{
 				Name:                     trackingName,
 				NameLocalizations:        trackingNameLoc,
 				Description:              trackingDesc,
@@ -264,8 +260,8 @@ func untrackSub(bundle *i18n.Bundle, typ string) *discordgo.ApplicationCommandOp
 // name) that InfoCommand.Run reads. Admin-only sub-commands from the
 // text surface (translate, dts, templates) are intentionally omitted
 // here; admins still have them via the text command.
-func infoOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
-	return []*discordgo.ApplicationCommandOption{
+func infoOptions(bundle *i18n.Bundle) []discord.ApplicationCommandOption {
+	return []discord.ApplicationCommandOption{
 		subCommand(bundle, "info.pokemon", "pokemon", "Show pokemon info",
 			stringOpt(bundle, "info.pokemon.name", "name", "Pokemon name or dex id", true, false)),
 		subCommand(bundle, "info.rarity", "rarity", "Show rarity tiers"),
@@ -280,8 +276,8 @@ func infoOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
 // user could subscribe to, with ✓ marks for the ones they already have),
 // /area overview (overview map of selected areas), and /area show (list of
 // selected area names).
-func areaOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
-	return []*discordgo.ApplicationCommandOption{
+func areaOptions(bundle *i18n.Bundle) []discord.ApplicationCommandOption {
+	return []discord.ApplicationCommandOption{
 		subCommand(bundle, "area.add", "add", "Add an area to your tracking",
 			stringOpt(bundle, "area.add.area", "area", "Areas to add (comma-separated)", true, true)),
 		subCommand(bundle, "area.remove", "remove", "Remove an area from your tracking",
@@ -295,15 +291,14 @@ func areaOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
 // subCommand builds an ApplicationCommandOptionSubCommand with i18n-sourced
 // name + description (slash.opt.<key> + slash.opt.<key>.desc). Variadic
 // children let callers list any inner options inline.
-func subCommand(bundle *i18n.Bundle, key, canonName, canonDesc string, children ...*discordgo.ApplicationCommandOption) *discordgo.ApplicationCommandOption {
+func subCommand(bundle *i18n.Bundle, key, canonName, canonDesc string, children ...discord.ApplicationCommandOption) discord.ApplicationCommandOptionSubCommand {
 	name, nameLoc := optName(bundle, key, canonName)
 	desc, descLoc := optDesc(bundle, key, canonDesc)
-	var opts []*discordgo.ApplicationCommandOption
+	var opts []discord.ApplicationCommandOption
 	if len(children) > 0 {
 		opts = children
 	}
-	return &discordgo.ApplicationCommandOption{
-		Type:                     discordgo.ApplicationCommandOptionSubCommand,
+	return discord.ApplicationCommandOptionSubCommand{
 		Name:                     name,
 		NameLocalizations:        nameLoc,
 		Description:              desc,
@@ -314,11 +309,10 @@ func subCommand(bundle *i18n.Bundle, key, canonName, canonDesc string, children 
 
 // stringOpt builds an ApplicationCommandOptionString with i18n-sourced
 // name + description and the supplied required/autocomplete flags.
-func stringOpt(bundle *i18n.Bundle, key, canonName, canonDesc string, required, autocomplete bool) *discordgo.ApplicationCommandOption {
+func stringOpt(bundle *i18n.Bundle, key, canonName, canonDesc string, required, autocomplete bool) discord.ApplicationCommandOptionString {
 	name, nameLoc := optName(bundle, key, canonName)
 	desc, descLoc := optDesc(bundle, key, canonDesc)
-	return &discordgo.ApplicationCommandOption{
-		Type:                     discordgo.ApplicationCommandOptionString,
+	return discord.ApplicationCommandOptionString{
 		Name:                     name,
 		NameLocalizations:        nameLoc,
 		Description:              desc,
@@ -330,11 +324,10 @@ func stringOpt(bundle *i18n.Bundle, key, canonName, canonDesc string, required, 
 
 // intOpt builds an ApplicationCommandOptionInteger with i18n-sourced name +
 // description. Numeric options don't autocomplete.
-func intOpt(bundle *i18n.Bundle, key, canonName, canonDesc string, required bool) *discordgo.ApplicationCommandOption {
+func intOpt(bundle *i18n.Bundle, key, canonName, canonDesc string, required bool) discord.ApplicationCommandOptionInt {
 	name, nameLoc := optName(bundle, key, canonName)
 	desc, descLoc := optDesc(bundle, key, canonDesc)
-	return &discordgo.ApplicationCommandOption{
-		Type:                     discordgo.ApplicationCommandOptionInteger,
+	return discord.ApplicationCommandOptionInt{
 		Name:                     name,
 		NameLocalizations:        nameLoc,
 		Description:              desc,
@@ -345,11 +338,10 @@ func intOpt(bundle *i18n.Bundle, key, canonName, canonDesc string, required bool
 
 // boolOpt builds an ApplicationCommandOptionBoolean with i18n-sourced name +
 // description.
-func boolOpt(bundle *i18n.Bundle, key, canonName, canonDesc string) *discordgo.ApplicationCommandOption {
+func boolOpt(bundle *i18n.Bundle, key, canonName, canonDesc string) discord.ApplicationCommandOptionBool {
 	name, nameLoc := optName(bundle, key, canonName)
 	desc, descLoc := optDesc(bundle, key, canonDesc)
-	return &discordgo.ApplicationCommandOption{
-		Type:                     discordgo.ApplicationCommandOptionBoolean,
+	return discord.ApplicationCommandOptionBool{
 		Name:                     name,
 		NameLocalizations:        nameLoc,
 		Description:              desc,
@@ -360,29 +352,28 @@ func boolOpt(bundle *i18n.Bundle, key, canonName, canonDesc string) *discordgo.A
 // cleanOpt builds the standard "clean" choice option (single Yes choice).
 // canonDesc is the per-command English description ("Auto-delete the alert
 // when the pokemon despawns" etc.); each call site supplies its own wording.
-func cleanOpt(bundle *i18n.Bundle, cmdKey, canonDesc string) *discordgo.ApplicationCommandOption {
+func cleanOpt(bundle *i18n.Bundle, cmdKey, canonDesc string) discord.ApplicationCommandOptionString {
 	return yesOpt(bundle, cmdKey, "clean", canonDesc)
 }
 
 // editOpt builds the "edit" choice option (single Yes choice). Only offered on
 // commands whose text form honours the edit keyword (track, raid, egg, lure).
-func editOpt(bundle *i18n.Bundle, cmdKey, canonDesc string) *discordgo.ApplicationCommandOption {
+func editOpt(bundle *i18n.Bundle, cmdKey, canonDesc string) discord.ApplicationCommandOptionString {
 	return yesOpt(bundle, cmdKey, "edit", canonDesc)
 }
 
 // yesOpt builds a string option with a single "Yes" choice, used for keyword
 // flags. Keys: slash.opt.<cmdKey>.<opt>[.desc], slash.choice.<cmdKey>.<opt>.yes.
-func yesOpt(bundle *i18n.Bundle, cmdKey, opt, canonDesc string) *discordgo.ApplicationCommandOption {
+func yesOpt(bundle *i18n.Bundle, cmdKey, opt, canonDesc string) discord.ApplicationCommandOptionString {
 	name, nameLoc := optName(bundle, cmdKey+"."+opt, opt)
 	desc, descLoc := optDesc(bundle, cmdKey+"."+opt, canonDesc)
 	yesName, yesLoc := choiceName(bundle, cmdKey+"."+opt+".yes", "Yes")
-	return &discordgo.ApplicationCommandOption{
-		Type:                     discordgo.ApplicationCommandOptionString,
+	return discord.ApplicationCommandOptionString{
 		Name:                     name,
 		NameLocalizations:        nameLoc,
 		Description:              desc,
 		DescriptionLocalizations: descLoc,
-		Choices: []*discordgo.ApplicationCommandOptionChoice{
+		Choices: []discord.ApplicationCommandOptionChoiceString{
 			{Name: yesName, NameLocalizations: yesLoc, Value: "yes"},
 		},
 	}
@@ -391,7 +382,7 @@ func yesOpt(bundle *i18n.Bundle, cmdKey, opt, canonDesc string) *discordgo.Appli
 // distanceOpt builds the standard "distance" integer option used by every
 // tracking command. The English description is consistent; only the i18n key
 // prefix changes per command.
-func distanceOpt(bundle *i18n.Bundle, cmdKey string) *discordgo.ApplicationCommandOption {
+func distanceOpt(bundle *i18n.Bundle, cmdKey string) discord.ApplicationCommandOptionInt {
 	return intOpt(bundle, cmdKey+".distance", "distance", "Alert radius in metres", false)
 }
 
@@ -402,8 +393,8 @@ func distanceOpt(bundle *i18n.Bundle, cmdKey string) *discordgo.ApplicationComma
 // Both options are optional strings backed by autocomplete. The i18n keys
 // live under "tracker" (not per-command) because the description is identical
 // across all 10 commands.
-func trackerLocationAreaOpts(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
-	return []*discordgo.ApplicationCommandOption{
+func trackerLocationAreaOpts(bundle *i18n.Bundle) []discord.ApplicationCommandOption {
+	return []discord.ApplicationCommandOption{
 		stringOpt(bundle, "tracker.location", "location", "Use a saved location instead of your default (requires distance:)", false, true),
 		stringOpt(bundle, "tracker.areas", "areas", "Restrict to specific areas (comma-separated)", false, true),
 	}
@@ -411,7 +402,7 @@ func trackerLocationAreaOpts(bundle *i18n.Bundle) []*discordgo.ApplicationComman
 
 // templateOpt builds the standard "template" string option used by every
 // tracking command. Autocomplete is always on (DTS template name lookup).
-func templateOpt(bundle *i18n.Bundle, cmdKey string) *discordgo.ApplicationCommandOption {
+func templateOpt(bundle *i18n.Bundle, cmdKey string) discord.ApplicationCommandOptionString {
 	return stringOpt(bundle, cmdKey+".template", "template", "DTS template name", false, true)
 }
 
@@ -419,8 +410,8 @@ func templateOpt(bundle *i18n.Bundle, cmdKey string) *discordgo.ApplicationComma
 // cleartime, and copyto. settime/cleartime/copyto map to the text-bot's
 // active-hours grammar — settime accepts a single string with the entire
 // time-range expression (the bot's ParseSettimeArg tokenises commas itself).
-func profileOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
-	return []*discordgo.ApplicationCommandOption{
+func profileOptions(bundle *i18n.Bundle) []discord.ApplicationCommandOption {
+	return []discord.ApplicationCommandOption{
 		subCommand(bundle, "profile.list", "list", "List your profiles"),
 		subCommand(bundle, "profile.change", "change", "Switch active profile",
 			stringOpt(bundle, "profile.change.name", "name", "Profile name", true, true)),
@@ -450,17 +441,16 @@ func profileOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
 // group level and the action at the subcommand level. Adding a second
 // alertType later is "register another group alongside `quest`" — no
 // schema change required.
-func summaryOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
+func summaryOptions(bundle *i18n.Bundle) []discord.ApplicationCommandOption {
 	questGroupName, questGroupNameLoc := optName(bundle, "summary.quest", "quest")
 	questGroupDesc, questGroupDescLoc := optDesc(bundle, "summary.quest", "Manage quest-summary buffering")
-	return []*discordgo.ApplicationCommandOption{
-		{
-			Type:                     discordgo.ApplicationCommandOptionSubCommandGroup,
+	return []discord.ApplicationCommandOption{
+		discord.ApplicationCommandOptionSubCommandGroup{
 			Name:                     questGroupName,
 			NameLocalizations:        questGroupNameLoc,
 			Description:              questGroupDesc,
 			DescriptionLocalizations: questGroupDescLoc,
-			Options: []*discordgo.ApplicationCommandOption{
+			Options: []discord.ApplicationCommandOptionSubCommand{
 				subCommand(bundle, "summary.quest.show", "show", "Show schedule and current buffer count"),
 				subCommand(bundle, "summary.quest.settime", "settime", "Set the active-hours schedule for the quest summary",
 					stringOpt(bundle, "summary.quest.settime.times", "times", "Time-range string (e.g. mon07:30, weekday07:30-18:00, weekday:9-17/2)", true, true)),
@@ -480,8 +470,8 @@ func summaryOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
 //	remove <name>       — remove a saved location or "default" (autocomplete)
 //	set-default <place> — set the default location (coords or address)
 //	remove-default      — clear the default lat/lon location
-func locationOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
-	return []*discordgo.ApplicationCommandOption{
+func locationOptions(bundle *i18n.Bundle) []discord.ApplicationCommandOption {
+	return []discord.ApplicationCommandOption{
 		subCommand(bundle, "location.add", "add", "Save a named location",
 			stringOpt(bundle, "location.add.name", "name", "Short name for this location (e.g. Home)", true, false),
 			stringOpt(bundle, "location.add.place", "place", "Coordinates (lat,lon) or a place name", true, false)),
@@ -498,10 +488,10 @@ func locationOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption 
 
 // trackOptions builds the slash option list for /track. Pokemon is the
 // only required option; everything else is filtered or omitted.
-func trackOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
+func trackOptions(bundle *i18n.Bundle) []discord.ApplicationCommandOption {
 	sizeName, sizeNameLoc := optName(bundle, "track.size", "size")
 	sizeDesc, sizeDescLoc := optDesc(bundle, "track.size", "Pokemon size class")
-	opts := []*discordgo.ApplicationCommandOption{
+	opts := []discord.ApplicationCommandOption{
 		stringOpt(bundle, "track.pokemon", "pokemon", "Pokemon to track (or 'everything')", true, true),
 		stringOpt(bundle, "track.iv", "iv", "IV filter (e.g. 100, 95, 0-0)", false, true),
 		distanceOpt(bundle, "track"),
@@ -513,8 +503,7 @@ func trackOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
 		templateOpt(bundle, "track"),
 		stringOpt(bundle, "track.form", "form", "Pokemon form", false, true),
 		stringOpt(bundle, "track.costume", "costume", "Pokemon costume", false, true),
-		{
-			Type:                     discordgo.ApplicationCommandOptionString,
+		discord.ApplicationCommandOptionString{
 			Name:                     sizeName,
 			NameLocalizations:        sizeNameLoc,
 			Description:              sizeDesc,
@@ -528,23 +517,21 @@ func trackOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
 // raidOptions builds the slash option list for /raid. Boss XOR level is
 // enforced in the mapper rather than declaratively (Discord does not
 // support mutual-exclusion natively on option groups).
-func raidOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
+func raidOptions(bundle *i18n.Bundle) []discord.ApplicationCommandOption {
 	levelName, levelNameLoc := optName(bundle, "raid.level", "level")
 	levelDesc, levelDescLoc := optDesc(bundle, "raid.level", "Raid level")
 	teamName, teamNameLoc := optName(bundle, "raid.team", "team")
 	teamDesc, teamDescLoc := optDesc(bundle, "raid.team", "Required gym-control team")
-	opts := []*discordgo.ApplicationCommandOption{
+	opts := []discord.ApplicationCommandOption{
 		stringOpt(bundle, "raid.boss", "boss", "Raid boss pokemon", false, true),
-		{
-			Type:                     discordgo.ApplicationCommandOptionString,
+		discord.ApplicationCommandOptionString{
 			Name:                     levelName,
 			NameLocalizations:        levelNameLoc,
 			Description:              levelDesc,
 			DescriptionLocalizations: levelDescLoc,
 			Choices:                  raidLevelOptionChoices(bundle, "raid"),
 		},
-		{
-			Type:                     discordgo.ApplicationCommandOptionInteger,
+		discord.ApplicationCommandOptionInt{
 			Name:                     teamName,
 			NameLocalizations:        teamNameLoc,
 			Description:              teamDesc,
@@ -562,14 +549,13 @@ func raidOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
 }
 
 // eggOptions builds the slash option list for /egg. Level is required.
-func eggOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
+func eggOptions(bundle *i18n.Bundle) []discord.ApplicationCommandOption {
 	levelName, levelNameLoc := optName(bundle, "egg.level", "level")
 	levelDesc, levelDescLoc := optDesc(bundle, "egg.level", "Egg / raid level")
 	teamName, teamNameLoc := optName(bundle, "egg.team", "team")
 	teamDesc, teamDescLoc := optDesc(bundle, "egg.team", "Required gym-control team")
-	opts := []*discordgo.ApplicationCommandOption{
-		{
-			Type:                     discordgo.ApplicationCommandOptionString,
+	opts := []discord.ApplicationCommandOption{
+		discord.ApplicationCommandOptionString{
 			Name:                     levelName,
 			NameLocalizations:        levelNameLoc,
 			Description:              levelDesc,
@@ -577,8 +563,7 @@ func eggOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
 			Required:                 true,
 			Choices:                  raidLevelOptionChoices(bundle, "egg"),
 		},
-		{
-			Type:                     discordgo.ApplicationCommandOptionInteger,
+		discord.ApplicationCommandOptionInt{
 			Name:                     teamName,
 			NameLocalizations:        teamNameLoc,
 			Description:              teamDesc,
@@ -596,14 +581,14 @@ func eggOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
 // questOptions builds the slash option list for /quest. Reward types are
 // mutually exclusive — enforced in the mapper rather than declaratively
 // because Discord lacks option-group XOR semantics.
-func questOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
+func questOptions(bundle *i18n.Bundle) []discord.ApplicationCommandOption {
 	// /quest summary mirrors the clean-Yes shape but carries different
 	// semantics (buffer + scheduled dispatch). Built inline rather than
 	// via cleanOpt so the key prefix stays consistent.
 	summaryName, summaryNameLoc := optName(bundle, "quest.summary", "summary")
 	summaryDesc, summaryDescLoc := optDesc(bundle, "quest.summary", "Buffer matches and dispatch in a scheduled batch instead of alerting immediately")
 	summaryYesName, summaryYesLoc := choiceName(bundle, "quest.summary.yes", "Yes")
-	opts := []*discordgo.ApplicationCommandOption{
+	opts := []discord.ApplicationCommandOption{
 		stringOpt(bundle, "quest.pokemon", "pokemon", "Pokemon reward", false, true),
 		stringOpt(bundle, "quest.item", "item", "Item reward (e.g. golden razz berry)", false, true),
 		intOpt(bundle, "quest.stardust", "stardust", "Stardust reward (minimum amount)", false),
@@ -625,13 +610,12 @@ func questOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
 		intOpt(bundle, "quest.min_amount", "min_amount", "Minimum reward amount (item / candy / mega_energy only)", false),
 		distanceOpt(bundle, "quest"),
 		cleanOpt(bundle, "quest", "Auto-delete the alert when the quest is completed"),
-		{
-			Type:                     discordgo.ApplicationCommandOptionString,
+		discord.ApplicationCommandOptionString{
 			Name:                     summaryName,
 			NameLocalizations:        summaryNameLoc,
 			Description:              summaryDesc,
 			DescriptionLocalizations: summaryDescLoc,
-			Choices: []*discordgo.ApplicationCommandOptionChoice{
+			Choices: []discord.ApplicationCommandOptionChoiceString{
 				{Name: summaryYesName, NameLocalizations: summaryYesLoc, Value: "yes"},
 			},
 		},
@@ -644,21 +628,20 @@ func questOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
 // required and autocomplete-served by autocomplete.Grunt (typed grunts +
 // bosses + pokestop events). gender is an optional fixed-choice filter
 // matching ParamGender on the text-bot side.
-func invasionOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
+func invasionOptions(bundle *i18n.Bundle) []discord.ApplicationCommandOption {
 	genderName, genderNameLoc := optName(bundle, "invasion.gender", "gender")
 	genderDesc, genderDescLoc := optDesc(bundle, "invasion.gender", "Filter by grunt gender")
 	maleName, maleLoc := choiceName(bundle, "invasion.gender.male", "Male")
 	femaleName, femaleLoc := choiceName(bundle, "invasion.gender.female", "Female")
 	genderlessName, genderlessLoc := choiceName(bundle, "invasion.gender.genderless", "Genderless")
-	opts := []*discordgo.ApplicationCommandOption{
+	opts := []discord.ApplicationCommandOption{
 		stringOpt(bundle, "invasion.grunt_type", "grunt_type", "Grunt type (Fire, Water…), boss (Giovanni…), or incident (Kecleon…)", true, true),
-		{
-			Type:                     discordgo.ApplicationCommandOptionString,
+		discord.ApplicationCommandOptionString{
 			Name:                     genderName,
 			NameLocalizations:        genderNameLoc,
 			Description:              genderDesc,
 			DescriptionLocalizations: genderDescLoc,
-			Choices: []*discordgo.ApplicationCommandOptionChoice{
+			Choices: []discord.ApplicationCommandOptionChoiceString{
 				{Name: maleName, NameLocalizations: maleLoc, Value: "male"},
 				{Name: femaleName, NameLocalizations: femaleLoc, Value: "female"},
 				{Name: genderlessName, NameLocalizations: genderlessLoc, Value: "genderless"},
@@ -676,8 +659,8 @@ func invasionOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption 
 // Spawn …) split out of /invasion grunt_type. Routes through the same
 // cmd.invasion handler because cmd.incident is just an alias on the
 // text-bot side; both write the same gruntType DB column.
-func incidentOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
-	opts := []*discordgo.ApplicationCommandOption{
+func incidentOptions(bundle *i18n.Bundle) []discord.ApplicationCommandOption {
+	opts := []discord.ApplicationCommandOption{
 		stringOpt(bundle, "incident.type", "type", "Pokestop incident type (Kecleon, Gold Pokestop, Showcase…)", true, true),
 		distanceOpt(bundle, "incident"),
 		cleanOpt(bundle, "incident", "Auto-delete the alert when the incident expires"),
@@ -687,12 +670,11 @@ func incidentOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption 
 }
 
 // lureOptions builds the slash option list for /lure. lure_type is required.
-func lureOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
+func lureOptions(bundle *i18n.Bundle) []discord.ApplicationCommandOption {
 	lureTypeName, lureTypeNameLoc := optName(bundle, "lure.lure_type", "lure_type")
 	lureTypeDesc, lureTypeDescLoc := optDesc(bundle, "lure.lure_type", "Lure type")
-	opts := []*discordgo.ApplicationCommandOption{
-		{
-			Type:                     discordgo.ApplicationCommandOptionString,
+	opts := []discord.ApplicationCommandOption{
+		discord.ApplicationCommandOptionString{
 			Name:                     lureTypeName,
 			NameLocalizations:        lureTypeNameLoc,
 			Description:              lureTypeDesc,
@@ -709,8 +691,8 @@ func lureOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
 }
 
 // nestOptions builds the slash option list for /nest. pokemon is required.
-func nestOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
-	opts := []*discordgo.ApplicationCommandOption{
+func nestOptions(bundle *i18n.Bundle) []discord.ApplicationCommandOption {
+	opts := []discord.ApplicationCommandOption{
 		stringOpt(bundle, "nest.pokemon", "pokemon", "Nesting pokemon", true, true),
 		intOpt(bundle, "nest.min_spawn_avg", "min_spawn_avg", "Minimum spawns per hour", false),
 		distanceOpt(bundle, "nest"),
@@ -721,13 +703,12 @@ func nestOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
 }
 
 // maxbattleOptions builds the slash option list for /maxbattle.
-func maxbattleOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
+func maxbattleOptions(bundle *i18n.Bundle) []discord.ApplicationCommandOption {
 	levelName, levelNameLoc := optName(bundle, "maxbattle.level", "level")
 	levelDesc, levelDescLoc := optDesc(bundle, "maxbattle.level", "Battle level (1..6)")
-	opts := []*discordgo.ApplicationCommandOption{
+	opts := []discord.ApplicationCommandOption{
 		stringOpt(bundle, "maxbattle.pokemon", "pokemon", "Max battle pokemon", true, true),
-		{
-			Type:                     discordgo.ApplicationCommandOptionInteger,
+		discord.ApplicationCommandOptionInt{
 			Name:                     levelName,
 			NameLocalizations:        levelNameLoc,
 			Description:              levelDesc,
@@ -744,12 +725,11 @@ func maxbattleOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption
 
 // gymOptions builds the slash option list for /gym. Team is optional —
 // omitting it tracks all teams.
-func gymOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
+func gymOptions(bundle *i18n.Bundle) []discord.ApplicationCommandOption {
 	teamName, teamNameLoc := optName(bundle, "gym.team", "team")
 	teamDesc, teamDescLoc := optDesc(bundle, "gym.team", "Gym-control team to alert on")
-	opts := []*discordgo.ApplicationCommandOption{
-		{
-			Type:                     discordgo.ApplicationCommandOptionInteger,
+	opts := []discord.ApplicationCommandOption{
+		discord.ApplicationCommandOptionInt{
 			Name:                     teamName,
 			NameLocalizations:        teamNameLoc,
 			Description:              teamDesc,
@@ -766,12 +746,11 @@ func gymOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
 }
 
 // fortOptions builds the slash option list for /fort. fort_type is required.
-func fortOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
+func fortOptions(bundle *i18n.Bundle) []discord.ApplicationCommandOption {
 	fortTypeName, fortTypeNameLoc := optName(bundle, "fort.fort_type", "fort_type")
 	fortTypeDesc, fortTypeDescLoc := optDesc(bundle, "fort.fort_type", "Fort type to track")
-	opts := []*discordgo.ApplicationCommandOption{
-		{
-			Type:                     discordgo.ApplicationCommandOptionInteger,
+	opts := []discord.ApplicationCommandOption{
+		discord.ApplicationCommandOptionInt{
 			Name:                     fortTypeName,
 			NameLocalizations:        fortTypeNameLoc,
 			Description:              fortTypeDesc,
@@ -788,24 +767,37 @@ func fortOptions(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOption {
 	return append(opts, trackerLocationAreaOpts(bundle)...)
 }
 
-// choiceDef is the static (value, English label) pair feeding choiceList.
-// Value stays canonical English regardless of i18n because the slash mapper
-// and text bot resolve by Value, not Name.
-type choiceDef struct {
-	Value    any
+// choiceDef is the static (value, English label) pair feeding the choice
+// lists. Value stays canonical English regardless of i18n because the slash
+// mapper and text bot resolve by Value, not Name.
+type choiceDef[T string | int] struct {
+	Value    T
 	Fallback string
 }
 
-// choiceList builds a localized choice slice. optionKey is the dotted
-// "<cmd>.<option>" path; each choice reads slash.choice.<optionKey>.<value>.
-// Value is stringified via fmt.Sprint for the key suffix — integer values
-// like the team IDs become "0", "1", ... in the key.
-func choiceList(bundle *i18n.Bundle, optionKey string, choices []choiceDef) []*discordgo.ApplicationCommandOptionChoice {
-	out := make([]*discordgo.ApplicationCommandOptionChoice, len(choices))
+// stringChoiceList / intChoiceList build a localized choice slice. optionKey
+// is the dotted "<cmd>.<option>" path; each choice reads
+// slash.choice.<optionKey>.<value>. Value is stringified via fmt.Sprint for
+// the key suffix — integer values like the team IDs become "0", "1", ... in
+// the key.
+func stringChoiceList(bundle *i18n.Bundle, optionKey string, choices []choiceDef[string]) []discord.ApplicationCommandOptionChoiceString {
+	out := make([]discord.ApplicationCommandOptionChoiceString, len(choices))
 	for i, c := range choices {
-		valueStr := fmt.Sprint(c.Value)
-		name, loc := choiceName(bundle, optionKey+"."+valueStr, c.Fallback)
-		out[i] = &discordgo.ApplicationCommandOptionChoice{
+		name, loc := choiceName(bundle, optionKey+"."+c.Value, c.Fallback)
+		out[i] = discord.ApplicationCommandOptionChoiceString{
+			Name:              name,
+			NameLocalizations: loc,
+			Value:             c.Value,
+		}
+	}
+	return out
+}
+
+func intChoiceList(bundle *i18n.Bundle, optionKey string, choices []choiceDef[int]) []discord.ApplicationCommandOptionChoiceInt {
+	out := make([]discord.ApplicationCommandOptionChoiceInt, len(choices))
+	for i, c := range choices {
+		name, loc := choiceName(bundle, optionKey+"."+fmt.Sprint(c.Value), c.Fallback)
+		out[i] = discord.ApplicationCommandOptionChoiceInt{
 			Name:              name,
 			NameLocalizations: loc,
 			Value:             c.Value,
@@ -816,8 +808,8 @@ func choiceList(bundle *i18n.Bundle, optionKey string, choices []choiceDef) []*d
 
 // lureTypeChoices maps the slash /lure lure_type option to the lure-name
 // keywords accepted by the bot's argmatch.go (arg.normal..arg.sparkly).
-func lureTypeChoices(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOptionChoice {
-	return choiceList(bundle, "lure.lure_type", []choiceDef{
+func lureTypeChoices(bundle *i18n.Bundle) []discord.ApplicationCommandOptionChoiceString {
+	return stringChoiceList(bundle, "lure.lure_type", []choiceDef[string]{
 		{"normal", "Normal"},
 		{"glacial", "Glacial"},
 		{"mossy", "Mossy"},
@@ -830,18 +822,18 @@ func lureTypeChoices(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOptionC
 // maxbattleLevelChoices enumerates battle tiers 1..6. The slash form is
 // stricter than the bot (which accepts any int), but the canonical set
 // of supported max battle tiers in the game today is 1..6.
-func maxbattleLevelChoices(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOptionChoice {
-	defs := make([]choiceDef, 0, 6)
+func maxbattleLevelChoices(bundle *i18n.Bundle) []discord.ApplicationCommandOptionChoiceInt {
+	defs := make([]choiceDef[int], 0, 6)
 	for i := 1; i <= 6; i++ {
-		defs = append(defs, choiceDef{Value: i, Fallback: fmt.Sprintf("Level %d", i)})
+		defs = append(defs, choiceDef[int]{Value: i, Fallback: fmt.Sprintf("Level %d", i)})
 	}
-	return choiceList(bundle, "maxbattle.level", defs)
+	return intChoiceList(bundle, "maxbattle.level", defs)
 }
 
 // fortTypeChoices maps the slash /fort fort_type integer to the canonical
 // English fort-type keyword via fortTypeName in mappers/common.go.
-func fortTypeChoices(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOptionChoice {
-	return choiceList(bundle, "fort.fort_type", []choiceDef{
+func fortTypeChoices(bundle *i18n.Bundle) []discord.ApplicationCommandOptionChoiceInt {
+	return intChoiceList(bundle, "fort.fort_type", []choiceDef[int]{
 		{0, "Pokestop"},
 		{1, "Gym"},
 		{2, "Station"},
@@ -871,20 +863,20 @@ var raidLevelChoices = []raidLevelChoice{
 // option. Shared by /raid and /egg — cmdKey is "raid" or "egg" so each
 // command's i18n keys stay independent (slash.choice.raid.level.5 vs
 // slash.choice.egg.level.5) even though the value list is identical.
-func raidLevelOptionChoices(bundle *i18n.Bundle, cmdKey string) []*discordgo.ApplicationCommandOptionChoice {
-	defs := make([]choiceDef, len(raidLevelChoices))
+func raidLevelOptionChoices(bundle *i18n.Bundle, cmdKey string) []discord.ApplicationCommandOptionChoiceString {
+	defs := make([]choiceDef[string], len(raidLevelChoices))
 	for i, c := range raidLevelChoices {
-		defs[i] = choiceDef{Value: c.Value, Fallback: c.Label}
+		defs[i] = choiceDef[string]{Value: c.Value, Fallback: c.Label}
 	}
-	return choiceList(bundle, cmdKey+".level", defs)
+	return stringChoiceList(bundle, cmdKey+".level", defs)
 }
 
 // teamChoices builds the Discord choice slice for the gym-control team
 // option. Values match the canonical team IDs in argmatch.go. cmdKey is
 // the calling command ("raid", "egg", "gym") so each command can localize
 // the team labels independently if desired.
-func teamChoices(bundle *i18n.Bundle, cmdKey string) []*discordgo.ApplicationCommandOptionChoice {
-	return choiceList(bundle, cmdKey+".team", []choiceDef{
+func teamChoices(bundle *i18n.Bundle, cmdKey string) []discord.ApplicationCommandOptionChoiceInt {
+	return intChoiceList(bundle, cmdKey+".team", []choiceDef[int]{
 		{0, "Harmony"},
 		{1, "Mystic"},
 		{2, "Valor"},
@@ -895,8 +887,8 @@ func teamChoices(bundle *i18n.Bundle, cmdKey string) []*discordgo.ApplicationCom
 // sizeChoices builds the Discord choice slice for the pokemon size option.
 // "all" is the explicit catch-all that omits a size token from the rendered
 // text command, matching the text bot's "no size filter" default.
-func sizeChoices(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOptionChoice {
-	return choiceList(bundle, "track.size", []choiceDef{
+func sizeChoices(bundle *i18n.Bundle) []discord.ApplicationCommandOptionChoiceString {
+	return stringChoiceList(bundle, "track.size", []choiceDef[string]{
 		{"all", "All sizes"},
 		{"xxs", "XXS"},
 		{"xs", "XS"},
@@ -910,15 +902,15 @@ func sizeChoices(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOptionChoic
 // command's "code" option from the i18n bundle's loaded locales. The list
 // reflects whatever languages are actually present in the running build —
 // no hardcoded list to drift from reality.
-func languageChoices(bundle *i18n.Bundle) []*discordgo.ApplicationCommandOptionChoice {
+func languageChoices(bundle *i18n.Bundle) []discord.ApplicationCommandOptionChoiceString {
 	if bundle == nil {
 		return nil
 	}
 	langs := bundle.LoadedLanguages()
 	sort.Strings(langs)
-	out := make([]*discordgo.ApplicationCommandOptionChoice, 0, len(langs))
+	out := make([]discord.ApplicationCommandOptionChoiceString, 0, len(langs))
 	for _, l := range langs {
-		out = append(out, &discordgo.ApplicationCommandOptionChoice{Name: l, Value: l})
+		out = append(out, discord.ApplicationCommandOptionChoiceString{Name: l, Value: l})
 	}
 	return out
 }

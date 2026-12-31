@@ -3,7 +3,7 @@ package mappers
 import (
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 // Invasion maps /invasion options to text-command tokens.
@@ -21,8 +21,8 @@ import (
 // boss leader names, and pokestop event names — see
 // processor/internal/bot/commands/invasion.go::validTypes. gender goes
 // through unchanged for ParamGender to parse.
-func Invasion(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string, error) {
-	o := flattenOptions(opts)
+func Invasion(inv slashopt.Invocation) ([]string, error) {
+	o := inv.Options
 
 	grunt := strings.ToLower(getString(o["grunt_type"]))
 	if grunt == "" {
@@ -30,8 +30,8 @@ func Invasion(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]stri
 	}
 
 	tokens := []string{grunt}
-	if v, ok := o["gender"]; ok && v.StringValue() != "" {
-		tokens = append(tokens, strings.ToLower(v.StringValue()))
+	if v, ok := o["gender"]; ok && v.String() != "" {
+		tokens = append(tokens, strings.ToLower(v.String()))
 	}
 	appendCommonTail(&tokens, o)
 	return tokens, nil

@@ -4,11 +4,11 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 func TestProfileMapperNoSubcommand(t *testing.T) {
-	_, err := Profile(nil)
+	_, err := Profile(slashopt.Invocation{})
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -19,9 +19,9 @@ func TestProfileMapperNoSubcommand(t *testing.T) {
 }
 
 func TestProfileMapperList(t *testing.T) {
-	tokens, err := Profile([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Profile(opts{
 		subopt("list"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,9 +33,9 @@ func TestProfileMapperList(t *testing.T) {
 }
 
 func TestProfileMapperChange(t *testing.T) {
-	tokens, err := Profile([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Profile(opts{
 		subopt("change", sopt("name", "weekend")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,9 +45,9 @@ func TestProfileMapperChange(t *testing.T) {
 }
 
 func TestProfileMapperChangeRequiresName(t *testing.T) {
-	_, err := Profile([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Profile(opts{
 		subopt("change"),
-	})
+	}.inv())
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -58,9 +58,9 @@ func TestProfileMapperChangeRequiresName(t *testing.T) {
 }
 
 func TestProfileMapperCreate(t *testing.T) {
-	tokens, err := Profile([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Profile(opts{
 		subopt("create", sopt("name", "holiday")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,18 +70,18 @@ func TestProfileMapperCreate(t *testing.T) {
 }
 
 func TestProfileMapperCreateRequiresName(t *testing.T) {
-	_, err := Profile([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Profile(opts{
 		subopt("create"),
-	})
+	}.inv())
 	if _, ok := err.(*MapperError); !ok {
 		t.Fatalf("expected MapperError, got %v", err)
 	}
 }
 
 func TestProfileMapperDelete(t *testing.T) {
-	tokens, err := Profile([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Profile(opts{
 		subopt("delete", sopt("name", "spring")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,18 +91,18 @@ func TestProfileMapperDelete(t *testing.T) {
 }
 
 func TestProfileMapperDeleteRequiresName(t *testing.T) {
-	_, err := Profile([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Profile(opts{
 		subopt("delete"),
-	})
+	}.inv())
 	if _, ok := err.(*MapperError); !ok {
 		t.Fatalf("expected MapperError, got %v", err)
 	}
 }
 
 func TestProfileMapperUnknownSubcommand(t *testing.T) {
-	_, err := Profile([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Profile(opts{
 		subopt("bogus", sopt("name", "x")),
-	})
+	}.inv())
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -116,9 +116,9 @@ func TestProfileMapperUnknownSubcommand(t *testing.T) {
 // verbatim. The bot's ParseSettimeArg tokenises commas internally, so we
 // do NOT split on whitespace/commas here.
 func TestProfileMapperSettime(t *testing.T) {
-	tokens, err := Profile([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Profile(opts{
 		subopt("settime", sopt("times", "weekday07:30-18:00,sat09:00")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,9 +129,9 @@ func TestProfileMapperSettime(t *testing.T) {
 }
 
 func TestProfileMapperSettimeRequiresTimes(t *testing.T) {
-	_, err := Profile([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Profile(opts{
 		subopt("settime"),
-	})
+	}.inv())
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -142,9 +142,9 @@ func TestProfileMapperSettimeRequiresTimes(t *testing.T) {
 }
 
 func TestProfileMapperSettimeEmptyTimes(t *testing.T) {
-	_, err := Profile([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Profile(opts{
 		subopt("settime", sopt("times", "")),
-	})
+	}.inv())
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -155,9 +155,9 @@ func TestProfileMapperSettimeEmptyTimes(t *testing.T) {
 }
 
 func TestProfileMapperCleartime(t *testing.T) {
-	tokens, err := Profile([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Profile(opts{
 		subopt("cleartime"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,9 +167,9 @@ func TestProfileMapperCleartime(t *testing.T) {
 }
 
 func TestProfileMapperCopyto(t *testing.T) {
-	tokens, err := Profile([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Profile(opts{
 		subopt("copyto", sopt("profile", "holiday")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,9 +180,9 @@ func TestProfileMapperCopyto(t *testing.T) {
 }
 
 func TestProfileMapperCopytoRequiresTarget(t *testing.T) {
-	_, err := Profile([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Profile(opts{
 		subopt("copyto"),
-	})
+	}.inv())
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -193,9 +193,9 @@ func TestProfileMapperCopytoRequiresTarget(t *testing.T) {
 }
 
 func TestProfileMapperCopytoEmptyTarget(t *testing.T) {
-	_, err := Profile([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Profile(opts{
 		subopt("copyto", sopt("profile", "")),
-	})
+	}.inv())
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)

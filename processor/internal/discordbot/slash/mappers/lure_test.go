@@ -4,11 +4,11 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 func TestLureMapperMissingType(t *testing.T) {
-	_, err := Lure(nil)
+	_, err := Lure(slashopt.Invocation{})
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -19,16 +19,16 @@ func TestLureMapperMissingType(t *testing.T) {
 }
 
 func TestLureMapperEmptyType(t *testing.T) {
-	_, err := Lure([]*discordgo.ApplicationCommandInteractionDataOption{sopt("lure_type", "")})
+	_, err := Lure(opts{sopt("lure_type", "")}.inv())
 	if _, ok := err.(*MapperError); !ok {
 		t.Fatalf("expected MapperError, got %v", err)
 	}
 }
 
 func TestLureMapperTypeLowercased(t *testing.T) {
-	tokens, _ := Lure([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Lure(opts{
 		sopt("lure_type", "Glacial"),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"glacial"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
@@ -36,9 +36,9 @@ func TestLureMapperTypeLowercased(t *testing.T) {
 
 func TestLureMapperAllTypes(t *testing.T) {
 	for _, lure := range []string{"normal", "glacial", "mossy", "magnetic", "rainy", "sparkly"} {
-		tokens, err := Lure([]*discordgo.ApplicationCommandInteractionDataOption{
+		tokens, err := Lure(opts{
 			sopt("lure_type", lure),
-		})
+		}.inv())
 		if err != nil {
 			t.Fatalf("%s: %v", lure, err)
 		}
@@ -49,12 +49,12 @@ func TestLureMapperAllTypes(t *testing.T) {
 }
 
 func TestLureMapperAllOptions(t *testing.T) {
-	tokens, err := Lure([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Lure(opts{
 		sopt("lure_type", "mossy"),
 		iopt("distance", 250),
 		bopt("clean", true),
 		sopt("template", "fancy"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,11 +65,11 @@ func TestLureMapperAllOptions(t *testing.T) {
 }
 
 func TestLureMapperLocationAreas(t *testing.T) {
-	tokens, err := Lure([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Lure(opts{
 		sopt("lure_type", "glacial"),
 		sopt("location", "Park"),
 		sopt("areas", "zone1,zone2"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}

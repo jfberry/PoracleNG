@@ -92,7 +92,7 @@ func (ps *ProcessorService) consumeWeatherChanges() {
 			if ps.activePokemon != nil {
 				affected := ps.activePokemon.GetAffectedPokemon(
 					change.S2CellID, u.ID,
-					change.OldGameplayCondition, change.GameplayCondition,
+					change.GameplayCondition,
 					ps.cfg.Weather.ShowAlteredPokemonMaxCount,
 				)
 				if len(affected) == 0 {

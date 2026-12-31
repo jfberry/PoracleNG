@@ -45,11 +45,11 @@ func TestPokemon_ExactMatchFirst(t *testing.T) {
 	if len(out) == 0 {
 		t.Fatalf("expected at least 1 choice")
 	}
-	if out[0].Name != "Pikachu" {
-		t.Errorf("first choice = %q, want Pikachu", out[0].Name)
+	if out[0].Label != "Pikachu" {
+		t.Errorf("first choice = %q, want Pikachu", out[0].Label)
 	}
 	if out[0].Value != "pikachu" {
-		t.Errorf("Value = %v, want canonical lowercase 'pikachu'", out[0].Value)
+		t.Errorf("Value = %q, want canonical lowercase 'pikachu'", out[0].Value)
 	}
 }
 
@@ -58,7 +58,7 @@ func TestPokemon_PrefixMatch(t *testing.T) {
 	out := Pokemon(context.Background(), deps, "char", "en")
 	found := false
 	for _, c := range out {
-		if c.Name == "Charizard" {
+		if c.Label == "Charizard" {
 			found = true
 			break
 		}
@@ -83,12 +83,12 @@ func TestPokemon_EmptyFocusedReturnsAlphabeticalTop(t *testing.T) {
 		t.Errorf("expected ≤25 entries, got %d", len(out))
 	}
 	start := 0
-	if out[0].Name == "Everything" {
+	if out[0].Label == "Everything" {
 		start = 1 // head, not part of the alphabetical body
 	}
 	for i := start + 1; i < len(out); i++ {
-		if out[i-1].Name > out[i].Name {
-			t.Errorf("results not alphabetical at index %d: %q > %q", i, out[i-1].Name, out[i].Name)
+		if out[i-1].Label > out[i].Label {
+			t.Errorf("results not alphabetical at index %d: %q > %q", i, out[i-1].Label, out[i].Label)
 		}
 	}
 }
@@ -98,7 +98,7 @@ func TestPokemon_EverythingSuppressedByDenyPolicy(t *testing.T) {
 	deps.Cfg.Tracking.EverythingFlagPermissions = "deny"
 	out := Pokemon(context.Background(), deps, "", "en")
 	for _, c := range out {
-		if c.Name == "Everything" {
+		if c.Label == "Everything" {
 			t.Errorf("'Everything' entry leaked through deny policy")
 		}
 	}
@@ -110,7 +110,7 @@ func TestPokemon_EverythingPrefixMatch(t *testing.T) {
 	out := Pokemon(context.Background(), deps, "ever", "en")
 	found := false
 	for _, c := range out {
-		if c.Name == "Everything" {
+		if c.Label == "Everything" {
 			found = true
 			break
 		}
@@ -128,11 +128,11 @@ func TestPokemon_ValueIsCanonicalEnglishLowercase(t *testing.T) {
 	if len(out) == 0 {
 		t.Fatalf("expected match for 'glurak'")
 	}
-	if out[0].Name != "Glurak" {
-		t.Errorf("Name = %q, want localized 'Glurak'", out[0].Name)
+	if out[0].Label != "Glurak" {
+		t.Errorf("Name = %q, want localized 'Glurak'", out[0].Label)
 	}
 	if out[0].Value != "charizard" {
-		t.Errorf("Value = %v, want canonical 'charizard'", out[0].Value)
+		t.Errorf("Value = %q, want canonical 'charizard'", out[0].Value)
 	}
 }
 

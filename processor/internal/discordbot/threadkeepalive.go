@@ -7,10 +7,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/disgoutil"
 )
 
 // threadKeepAlive keeps Poracle-managed Discord threads alive by
@@ -77,7 +78,7 @@ func (k *threadKeepAlive) run(ctx context.Context) {
 }
 
 func (k *threadKeepAlive) sweep(ctx context.Context) {
-	if k.bot == nil || k.bot.Humans == nil || k.bot.session == nil {
+	if k.bot == nil || k.bot.Humans == nil || k.bot.rest == nil {
 		return
 	}
 	threads, err := k.bot.Humans.ListByType(bot.TypeDiscordThread)
@@ -132,7 +133,7 @@ func (k *threadKeepAlive) sweep(ctx context.Context) {
 	k.bot.autocreateSync.mu.Unlock()
 
 	// Resolve parent channel for each managed thread.
-	// Use the cache where possible; fall back to s.Channel() only for threads
+	// Use the cache where possible; fall back to a channel lookup only for threads
 	// neither cache knows about (e.g. those registered via legacy !channel add).
 	parentsToWalk := map[string]bool{}
 	for _, h := range threads {
@@ -140,7 +141,7 @@ func (k *threadKeepAlive) sweep(ctx context.Context) {
 			parentsToWalk[parentID] = true
 			continue
 		}
-		ch, err := k.bot.session.Channel(h.ID)
+		ch, err := k.bot.fetchChannel(h.ID)
 		if err != nil {
 			log.Debugf("thread keep-alive: Channel(%s): %v (likely deleted, skipping)", h.ID, err)
 			continue
@@ -163,25 +164,32 @@ func (k *threadKeepAlive) sweep(ctx context.Context) {
 	}
 }
 
-// revivePrivateArchived pages through ThreadsPrivateArchived for one
+// revivePrivateArchived pages through the archived private threads of one
 // parent channel, unarchiving any thread whose ID is in `managed`.
 // `parents` is threadID → parentID for managed threads (used to find
 // which threads to disable when the parent is detected as gone).
 func (k *threadKeepAlive) revivePrivateArchived(ctx context.Context, parentID string, managed map[string]bool, parents map[string]string) {
-	var before *time.Time
+	// A parent ID that is not a snowflake names no channel. Skip it
+	// without a request; it must never trigger the dead-parent cleanup.
+	pid, ok := disgoutil.ParseID(parentID)
+	if !ok {
+		log.Warnf("thread keep-alive: parent channel %q is not a valid ID; skipping", parentID)
+		return
+	}
+	var before time.Time // zero: first page, no "before" parameter
 	const pageLimit = 100
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		page, err := k.bot.session.ThreadsPrivateArchived(parentID, before, pageLimit)
+		page, err := k.bot.rest.GetPrivateArchivedThreads(pid, before, pageLimit)
 		if err != nil {
 			// Parent gone? Discord returns 404 (Unknown Channel, code 10003).
 			// A 404 here is permanent — the threads under this parent can
 			// never be revived — so delete the orphaned thread rows and
 			// purge them from both caches. Leaving them would make the
 			// sweeper re-walk this dead parent (and re-warn) every pass.
-			if restErr, ok := err.(*discordgo.RESTError); ok && restErr.Response != nil && restErr.Response.StatusCode == 404 {
+			if disgoutil.RESTStatus(err) == 404 {
 				k.cleanupDeadThreadsUnder(parentID, parents, managed)
 				log.Warnf("thread keep-alive: parent channel %s is gone (HTTP 404); cleaned up affected threads", parentID)
 				return
@@ -189,27 +197,32 @@ func (k *threadKeepAlive) revivePrivateArchived(ctx context.Context, parentID st
 			log.Warnf("thread keep-alive: ThreadsPrivateArchived(%s): %v", parentID, err)
 			return
 		}
+		if page == nil {
+			return
+		}
 		for _, thread := range page.Threads {
-			if !managed[thread.ID] {
+			threadID := disgoutil.IDString(thread.ID())
+			if !managed[threadID] {
 				continue
 			}
 			f := false
-			if _, err := k.bot.session.ChannelEdit(thread.ID, &discordgo.ChannelEdit{Archived: &f}); err != nil {
-				log.Warnf("thread keep-alive: unarchive %s: %v", thread.ID, err)
+			if _, err := k.bot.rest.UpdateChannel(thread.ID(), discord.GuildThreadUpdate{Archived: &f}); err != nil {
+				log.Warnf("thread keep-alive: unarchive %s: %v", threadID, err)
 				continue
 			}
-			log.Infof("thread keep-alive: unarchived %s under %s", thread.ID, parentID)
+			log.Infof("thread keep-alive: unarchived %s under %s", threadID, parentID)
 		}
 		if !page.HasMore || len(page.Threads) == 0 {
 			return
 		}
-		// Page using the oldest thread's archive timestamp.
+		// Page using the oldest thread's archive timestamp. A thread
+		// without one ends paging (a zero "before" would restart from the
+		// first page).
 		oldest := page.Threads[len(page.Threads)-1]
-		if oldest.ThreadMetadata == nil {
+		if oldest.ThreadMetadata.ArchiveTimestamp.IsZero() {
 			return
 		}
-		t := oldest.ThreadMetadata.ArchiveTimestamp
-		before = &t
+		before = oldest.ThreadMetadata.ArchiveTimestamp
 	}
 }
 

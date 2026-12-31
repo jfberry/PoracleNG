@@ -4,11 +4,11 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 func TestInvasionMapperMissingGrunt(t *testing.T) {
-	_, err := Invasion(nil)
+	_, err := Invasion(slashopt.Invocation{})
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -19,16 +19,16 @@ func TestInvasionMapperMissingGrunt(t *testing.T) {
 }
 
 func TestInvasionMapperEmptyGrunt(t *testing.T) {
-	_, err := Invasion([]*discordgo.ApplicationCommandInteractionDataOption{sopt("grunt_type", "")})
+	_, err := Invasion(opts{sopt("grunt_type", "")}.inv())
 	if _, ok := err.(*MapperError); !ok {
 		t.Fatalf("expected MapperError, got %v", err)
 	}
 }
 
 func TestInvasionMapperGruntOnly(t *testing.T) {
-	tokens, err := Invasion([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Invasion(opts{
 		sopt("grunt_type", "Dragon"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,12 +38,12 @@ func TestInvasionMapperGruntOnly(t *testing.T) {
 }
 
 func TestInvasionMapperAllOptions(t *testing.T) {
-	tokens, err := Invasion([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Invasion(opts{
 		sopt("grunt_type", "kecleon"),
 		iopt("distance", 500),
 		bopt("clean", true),
 		sopt("template", "fancy"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,11 +54,11 @@ func TestInvasionMapperAllOptions(t *testing.T) {
 }
 
 func TestInvasionMapperLocationAreas(t *testing.T) {
-	tokens, err := Invasion([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Invasion(opts{
 		sopt("grunt_type", "fire"),
 		sopt("location", "Home"),
 		sopt("areas", "northside"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}

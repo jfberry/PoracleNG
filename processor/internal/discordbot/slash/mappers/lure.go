@@ -3,7 +3,7 @@ package mappers
 import (
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 // Lure maps /lure options to text-command tokens.
@@ -19,8 +19,8 @@ import (
 // processor/internal/bot/argmatch.go (`arg.normal`, `arg.glacial`, etc.).
 // We lowercase defensively even though all choice values are already
 // lowercase — protects against an operator-renamed choice slipping in.
-func Lure(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string, error) {
-	o := flattenOptions(opts)
+func Lure(inv slashopt.Invocation) ([]string, error) {
+	o := inv.Options
 
 	lure := strings.ToLower(getString(o["lure_type"]))
 	if lure == "" {

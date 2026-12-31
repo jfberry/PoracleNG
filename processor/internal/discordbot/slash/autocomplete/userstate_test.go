@@ -38,11 +38,11 @@ func TestFilterAndCapTruncates(t *testing.T) {
 	longLabel := strings.Repeat("x", 200) + " [id:99]"
 	choices := []Choice{{Label: longLabel, Value: "99"}}
 	got := FilterAndCap(choices, "")
-	if len(got[0].Name) > 100 {
-		t.Errorf("not truncated: %d", len(got[0].Name))
+	if len(got[0].Label) > 100 {
+		t.Errorf("not truncated: %d", len(got[0].Label))
 	}
-	if !strings.HasSuffix(got[0].Name, " [id:99]") {
-		t.Errorf("suffix lost: %q", got[0].Name)
+	if !strings.HasSuffix(got[0].Label, " [id:99]") {
+		t.Errorf("suffix lost: %q", got[0].Label)
 	}
 }
 
@@ -57,7 +57,7 @@ func TestFilterAndCapPreservesPrefixAndIdSuffix(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("got %d choices, want 1", len(got))
 	}
-	name := got[0].Name
+	name := got[0].Label
 	if len(name) > 100 {
 		t.Errorf("not truncated: %d bytes", len(name))
 	}
@@ -77,7 +77,7 @@ func TestFilterAndCapPreservesPrefixAndIdSuffix(t *testing.T) {
 func TestFilterAndCapPreservesProfileSelector(t *testing.T) {
 	label := "Profile " + strings.Repeat("very-long-name-", 10) + " [#3]"
 	got := FilterAndCap([]Choice{{Label: label, Value: "3"}}, "")
-	name := got[0].Name
+	name := got[0].Label
 	if !strings.HasPrefix(name, "Profile ") || !strings.HasSuffix(name, "[#3]") {
 		t.Errorf("expected Profile…[#3], got %q", name)
 	}
@@ -88,7 +88,7 @@ func TestFilterAndCapPreservesProfileSelector(t *testing.T) {
 func TestFilterAndCapNoMarkerKeepsHead(t *testing.T) {
 	label := strings.Repeat("abcdefghij", 15) // 150 bytes, no marker
 	got := FilterAndCap([]Choice{{Label: label, Value: "x"}}, "")
-	name := got[0].Name
+	name := got[0].Label
 	if len(name) > 100 {
 		t.Errorf("not truncated: %d", len(name))
 	}
@@ -113,8 +113,8 @@ func TestFilterAndCapMultiComposesOntoPrefix(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("got %d choices, want 1: %v", len(got), got)
 	}
-	if got[0].Name != "Paris" {
-		t.Errorf("label = %q, want the bare area name", got[0].Name)
+	if got[0].Label != "Paris" {
+		t.Errorf("label = %q, want the bare area name", got[0].Label)
 	}
 	if got[0].Value != "London,Paris" {
 		t.Errorf("value = %q, want the whole field value", got[0].Value)
@@ -127,10 +127,10 @@ func TestFilterAndCapMultiSkipsAlreadyChosen(t *testing.T) {
 		t.Fatalf("got %d choices, want 2 (London already chosen): %v", len(got), got)
 	}
 	for _, c := range got {
-		if c.Name == "London" {
+		if c.Label == "London" {
 			t.Errorf("re-offered an already-chosen value: %v", got)
 		}
-		if v, _ := c.Value.(string); !strings.HasPrefix(v, "London,") {
+		if v := c.Value; !strings.HasPrefix(v, "London,") {
 			t.Errorf("value %q dropped the earlier selections", c.Value)
 		}
 	}

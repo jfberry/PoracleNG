@@ -4,11 +4,11 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 func TestEggMapperMissingLevel(t *testing.T) {
-	_, err := Egg(nil)
+	_, err := Egg(slashopt.Invocation{})
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected *MapperError, got %T", err)
@@ -19,16 +19,16 @@ func TestEggMapperMissingLevel(t *testing.T) {
 }
 
 func TestEggMapperEmptyLevel(t *testing.T) {
-	_, err := Egg([]*discordgo.ApplicationCommandInteractionDataOption{sopt("level", "")})
+	_, err := Egg(opts{sopt("level", "")}.inv())
 	if _, ok := err.(*MapperError); !ok {
 		t.Fatalf("expected *MapperError, got %v", err)
 	}
 }
 
 func TestEggMapperLevelOnly(t *testing.T) {
-	tokens, err := Egg([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Egg(opts{
 		sopt("level", "5"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,9 +38,9 @@ func TestEggMapperLevelOnly(t *testing.T) {
 }
 
 func TestEggMapperLevelLowercased(t *testing.T) {
-	tokens, _ := Egg([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Egg(opts{
 		sopt("level", "Legendary"),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"legendary"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
@@ -57,10 +57,10 @@ func TestEggMapperTeam(t *testing.T) {
 		{3, "instinct"},
 	}
 	for _, c := range cases {
-		tokens, err := Egg([]*discordgo.ApplicationCommandInteractionDataOption{
+		tokens, err := Egg(opts{
 			sopt("level", "5"),
 			iopt("team", c.teamVal),
-		})
+		}.inv())
 		if err != nil {
 			t.Fatalf("team=%d: %v", c.teamVal, err)
 		}
@@ -72,10 +72,10 @@ func TestEggMapperTeam(t *testing.T) {
 }
 
 func TestEggMapperDistance(t *testing.T) {
-	tokens, _ := Egg([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Egg(opts{
 		sopt("level", "5"),
 		iopt("distance", 200),
-	})
+	}.inv())
 	want := []string{"5", "d200"}
 	if !reflect.DeepEqual(tokens, want) {
 		t.Errorf("tokens=%v want %v", tokens, want)
@@ -83,20 +83,20 @@ func TestEggMapperDistance(t *testing.T) {
 }
 
 func TestEggMapperClean(t *testing.T) {
-	tokens, _ := Egg([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Egg(opts{
 		sopt("level", "5"),
 		bopt("clean", true),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"5", "clean"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
 }
 
 func TestEggMapperTemplate(t *testing.T) {
-	tokens, _ := Egg([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Egg(opts{
 		sopt("level", "5"),
 		sopt("template", "fancy"),
-	})
+	}.inv())
 	want := []string{"5", "template:fancy"}
 	if !reflect.DeepEqual(tokens, want) {
 		t.Errorf("tokens=%v want %v", tokens, want)
@@ -104,13 +104,13 @@ func TestEggMapperTemplate(t *testing.T) {
 }
 
 func TestEggMapperAllOptions(t *testing.T) {
-	tokens, err := Egg([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Egg(opts{
 		sopt("level", "mega"),
 		iopt("team", 3),
 		iopt("distance", 1000),
 		bopt("clean", true),
 		sopt("template", "rsvp"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,11 +121,11 @@ func TestEggMapperAllOptions(t *testing.T) {
 }
 
 func TestEggMapperLocationAreas(t *testing.T) {
-	tokens, err := Egg([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Egg(opts{
 		sopt("level", "5"),
 		sopt("location", "Home"),
 		sopt("areas", "paris,berlin"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,5 +1,5 @@
 {
+  "type": 1,
   "name": "version",
-  "description": "Show Poracle version",
-  "options": null
+  "description": "Show Poracle version"
 }

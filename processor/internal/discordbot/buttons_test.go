@@ -2,9 +2,11 @@ package discordbot
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/events"
 
 	"github.com/pokemon/poracleng/processor/internal/snapshots"
 )
@@ -27,13 +29,12 @@ func TestLookupSnapshotForClick_KeyMatchesDeliveryTarget(t *testing.T) {
 			TargetType: "dm",
 		})
 
-		ic := &discordgo.InteractionCreate{
-			Interaction: &discordgo.Interaction{
-				ChannelID: "dm_channel_id_different_from_user_id",
-				User:      &discordgo.User{ID: userID},
-				Message:   &discordgo.Message{ID: msgID},
-			},
-		}
+		// A DM click: the DM channel ID differs from the user ID.
+		ic := componentFromEvent(componentEvent(t, `{"id":"1","application_id":"2","type":3,"token":"t",
+			"channel":{"id":"555","type":1},"channel_id":"555",
+			"user":{"id":"`+userID+`","username":"u"},
+			"message":{"id":"`+msgID+`","channel_id":"555","content":""},
+			"data":{"component_type":2,"custom_id":"poracle:btn:x"}}`, nil))
 		snap, err := lookupSnapshotForClick(store, ic)
 		if err != nil {
 			t.Fatalf("lookupSnapshotForClick: %v", err)
@@ -47,20 +48,18 @@ func TestLookupSnapshotForClick_KeyMatchesDeliveryTarget(t *testing.T) {
 		store := newFakeStore()
 		const channelID = "987654321"
 		const userID = "11111"
-		const msgID = "msg_in_channel"
+		const msgID = "22222"
 		_ = store.Put(snapshots.MakeKey(channelID, msgID), &snapshots.Snapshot{
 			MessageID:  msgID,
 			Target:     channelID,
 			TargetType: "channel",
 		})
 
-		ic := &discordgo.InteractionCreate{
-			Interaction: &discordgo.Interaction{
-				ChannelID: channelID,
-				Member:    &discordgo.Member{User: &discordgo.User{ID: userID}},
-				Message:   &discordgo.Message{ID: msgID},
-			},
-		}
+		ic := componentFromEvent(componentEvent(t, `{"id":"1","application_id":"2","type":3,"token":"t","guild_id":"5",
+			"channel":{"id":"`+channelID+`","type":0,"guild_id":"5"},"channel_id":"`+channelID+`",
+			"member":{"user":{"id":"`+userID+`","username":"u"},"roles":[],"permissions":"0"},
+			"message":{"id":"`+msgID+`","channel_id":"`+channelID+`","content":""},
+			"data":{"component_type":2,"custom_id":"poracle:btn:x"}}`, nil))
 		snap, err := lookupSnapshotForClick(store, ic)
 		if err != nil {
 			t.Fatalf("lookupSnapshotForClick: %v", err)
@@ -69,6 +68,21 @@ func TestLookupSnapshotForClick_KeyMatchesDeliveryTarget(t *testing.T) {
 			t.Errorf("got %+v, want snapshot for messageID=%s", snap, msgID)
 		}
 	})
+}
+
+// componentEvent decodes a component interaction payload as the gateway does
+// and wraps it in the event, answering through respond.
+func componentEvent(t *testing.T, payload string, respond events.InteractionResponderFunc) *events.ComponentInteractionCreate {
+	t.Helper()
+	var i discord.ComponentInteraction
+	if err := json.Unmarshal([]byte(payload), &i); err != nil {
+		t.Fatalf("decode component interaction: %v", err)
+	}
+	return &events.ComponentInteractionCreate{
+		GenericEvent:         events.NewGenericEvent(nil, 0, 0),
+		ComponentInteraction: i,
+		Respond:              respond,
+	}
 }
 
 // fakeStore is an in-memory snapshots.Store stand-in for tests. Avoids

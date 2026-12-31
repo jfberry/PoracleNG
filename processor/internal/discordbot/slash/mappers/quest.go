@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 // Quest maps /quest options to text-command tokens.
@@ -39,13 +39,13 @@ import (
 // XL-candy is not surfaced: matching/quest.go and enrichment/quest.go
 // handle reward types 2/3/4/7/12 only — XL candy has no reward type and
 // no matcher entry, so a slash option would silently never fire.
-func Quest(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string, error) {
-	o := flattenOptions(opts)
+func Quest(inv slashopt.Invocation) ([]string, error) {
+	o := inv.Options
 
 	rewardOpts := []string{"pokemon", "item", "stardust", "pokecoins", "candy", "mega_energy"}
 	var set []string
 	for _, name := range rewardOpts {
-		if hasNonZeroValue(o[name]) {
+		if !o[name].IsZero() {
 			set = append(set, name)
 		}
 	}
@@ -65,30 +65,30 @@ func Quest(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string,
 	// `stardust:1000` and `stardust + min_amount=1000` land in the
 	// same DB shape.
 	var minAmount int64
-	if v, ok := o["min_amount"]; ok && v.IntValue() > 0 {
+	if v, ok := o["min_amount"]; ok && v.Int() > 0 {
 		if set[0] == "pokemon" {
 			return nil, &MapperError{Key: "error.slash.quest.amount_not_applicable"}
 		}
-		minAmount = v.IntValue()
+		minAmount = v.Int()
 	}
 
 	tokens := []string{}
 	switch set[0] {
 	case "pokemon":
-		tokens = append(tokens, strings.ToLower(o["pokemon"].StringValue()))
+		tokens = append(tokens, strings.ToLower(o["pokemon"].String()))
 	case "item":
 		// Bare name, no prefix — matchItemName resolves against translated
 		// item names from Unrecognized args. Lowercased so the matcher's
 		// case-folded comparison sees what it expects.
-		tokens = append(tokens, strings.ToLower(o["item"].StringValue()))
+		tokens = append(tokens, strings.ToLower(o["item"].String()))
 	case "stardust":
-		tokens = append(tokens, fmt.Sprintf("stardust:%d", o["stardust"].IntValue()))
+		tokens = append(tokens, fmt.Sprintf("stardust:%d", o["stardust"].Int()))
 	case "pokecoins":
-		tokens = append(tokens, fmt.Sprintf("pokecoins:%d", o["pokecoins"].IntValue()))
+		tokens = append(tokens, fmt.Sprintf("pokecoins:%d", o["pokecoins"].Int()))
 	case "candy":
-		tokens = append(tokens, "candy:"+o["candy"].StringValue())
+		tokens = append(tokens, "candy:"+o["candy"].String())
 	case "mega_energy":
-		tokens = append(tokens, "energy:"+o["mega_energy"].StringValue())
+		tokens = append(tokens, "energy:"+o["mega_energy"].String())
 	}
 
 	if minAmount > 0 {
@@ -107,8 +107,8 @@ func Quest(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string,
 	if tok := emitFlag(o["summary"], "summary"); tok != "" {
 		tokens = append(tokens, tok)
 	}
-	if v, ok := o["template"]; ok && v.StringValue() != "" {
-		tokens = append(tokens, "template:"+v.StringValue())
+	if v, ok := o["template"]; ok && v.String() != "" {
+		tokens = append(tokens, "template:"+v.String())
 	}
 	appendLocationArea(&tokens, o)
 	return tokens, nil

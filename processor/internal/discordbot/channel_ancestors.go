@@ -1,27 +1,41 @@
 package discordbot
 
 import (
-	"github.com/bwmarrin/discordgo"
+	"errors"
+
+	"github.com/pokemon/poracleng/processor/internal/discordroles"
 )
 
-// channelLookup is the slice of *discordgo.Session channelAncestors needs:
-// the state cache first, the REST API as a fallback.
+// errChannelNotCached is a cache miss in stateChannel.
+var errChannelNotCached = errors.New("channel not cached")
+
+// channelLookup is what channelAncestors needs: the gateway cache first, the
+// REST API as a fallback.
 type channelLookup interface {
-	stateChannel(id string) (*discordgo.Channel, error)
-	apiChannel(id string) (*discordgo.Channel, error)
+	stateChannel(id string) (*discordroles.Channel, error)
+	apiChannel(id string) (*discordroles.Channel, error)
 }
 
-type sessionChannels struct{ s *discordgo.Session }
+type sessionChannels struct {
+	b *Bot
+}
 
-func (c sessionChannels) stateChannel(id string) (*discordgo.Channel, error) {
-	if c.s.State == nil {
-		return nil, discordgo.ErrStateNotFound
+func (c sessionChannels) stateChannel(id string) (*discordroles.Channel, error) {
+	ch, ok := c.b.cachedChannel(id)
+	if !ok {
+		return nil, errChannelNotCached
 	}
-	return c.s.State.Channel(id)
+	return &discordroles.Channel{ID: ch.ID, ParentID: ch.ParentID}, nil
 }
 
-func (c sessionChannels) apiChannel(id string) (*discordgo.Channel, error) {
-	return c.s.Channel(id)
+// apiChannel reads the channel over disgo REST. An ID that is not a snowflake
+// fails with errUnknownID and no request, so the walk stops there.
+func (c sessionChannels) apiChannel(id string) (*discordroles.Channel, error) {
+	ch, err := c.b.fetchChannel(id)
+	if err != nil {
+		return nil, err
+	}
+	return &discordroles.Channel{ID: ch.ID, ParentID: ch.ParentID}, nil
 }
 
 // channelAncestors returns the IDs above a guild channel that delegated
@@ -29,11 +43,11 @@ func (c sessionChannels) apiChannel(id string) (*discordgo.Channel, error) {
 // parent channel and that channel's category. PoracleJS matched the
 // category (channel.parentId); NG passed nothing, so category-keyed
 // delegation never granted access (#286).
-func channelAncestors(s *discordgo.Session, channelID string) []string {
-	if s == nil {
+func channelAncestors(b *Bot, channelID string) []string {
+	if b == nil || b.rest == nil {
 		return nil
 	}
-	return ancestorsVia(sessionChannels{s}, channelID)
+	return ancestorsVia(sessionChannels{b: b}, channelID)
 }
 
 func ancestorsVia(l channelLookup, channelID string) []string {
@@ -52,7 +66,7 @@ func ancestorsVia(l channelLookup, channelID string) []string {
 	return out
 }
 
-func lookupChannel(l channelLookup, id string) *discordgo.Channel {
+func lookupChannel(l channelLookup, id string) *discordroles.Channel {
 	if ch, err := l.stateChannel(id); err == nil && ch != nil {
 		return ch
 	}

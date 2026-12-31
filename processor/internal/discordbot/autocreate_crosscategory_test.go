@@ -3,12 +3,12 @@ package discordbot
 import (
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordroles"
 )
 
 func newTestSnapshot() *guildSnapshot {
 	return &guildSnapshot{
-		channels:                  map[string]*discordgo.Channel{},
+		channels:                  map[string]*discordroles.Channel{},
 		categoriesByLowerName:     map[string]string{},
 		channelsByParentLowerName: map[string]map[string]string{},
 		threads:                   map[string]bool{},
@@ -22,7 +22,7 @@ func newTestSnapshot() *guildSnapshot {
 // 2, never adopt/move City 1's same-named channels. The old code fell back to a
 // guild-wide name lookup (findChannelAnyParent) and relocated City 1/100 into
 // City 2. Runs in dry-run (no Discord/DB writes) with both categories already
-// present and roles: null, so applyAutocreate makes no session calls.
+// present and roles: null, so applyAutocreate makes no REST calls.
 func TestApplyAutocreate_SameChannelNameDifferentCategory(t *testing.T) {
 	snap := newTestSnapshot()
 	snap.addCategory("cat-city1", "City 1")
@@ -43,7 +43,6 @@ func TestApplyAutocreate_SameChannelNameDifferentCategory(t *testing.T) {
 	b := &Bot{}
 	rep := &collectingReporter{}
 	result := b.applyAutocreate(
-		nil, // session — unused in this dry-run shape (reused category, roles:null, no threads/commands)
 		&autocreateActor{UserID: "u1", UserName: "tester"},
 		snap,
 		tmpl,
@@ -95,7 +94,7 @@ func TestApplyAutocreate_ReusesChannelInSameCategory(t *testing.T) {
 
 	b := &Bot{}
 	rep := &collectingReporter{}
-	result := b.applyAutocreate(nil, &autocreateActor{UserID: "u1"}, snap, tmpl, nil, nil, "guild-1", rep,
+	result := b.applyAutocreate(&autocreateActor{UserID: "u1"}, snap, tmpl, nil, nil, "guild-1", rep,
 		applyAutocreateOptions{DryRun: true})
 
 	if result.ChannelsReused != 1 {

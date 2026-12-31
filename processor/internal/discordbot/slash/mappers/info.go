@@ -1,7 +1,7 @@
 package mappers
 
 import (
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 // Info maps /info <sub> [args] to the text tokens read by InfoCommand.Run.
@@ -21,29 +21,23 @@ import (
 // templates) are not exposed via slash — admins still have them on the
 // text command. Bare /info with no sub-command is impossible at the
 // Discord layer because all four sub-commands are required choices.
-func Info(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string, error) {
-	if len(opts) == 0 {
+func Info(inv slashopt.Invocation) ([]string, error) {
+	if inv.Sub == "" {
 		return nil, &MapperError{Key: "error.slash.info.no_subcommand"}
 	}
-	sub := opts[0]
-	if sub == nil || sub.Type != discordgo.ApplicationCommandOptionSubCommand {
-		return nil, &MapperError{Key: "error.slash.info.no_subcommand"}
-	}
-	switch sub.Name {
+	switch inv.Sub {
 	case "pokemon":
-		if len(sub.Options) == 0 || sub.Options[0] == nil || sub.Options[0].StringValue() == "" {
+		if inv.String("name") == "" {
 			return nil, &MapperError{Key: "error.slash.info.no_pokemon"}
 		}
-		return []string{sub.Options[0].StringValue()}, nil
+		return []string{inv.String("name")}, nil
 	case "rarity":
 		return []string{"rarity"}, nil
 	case "shiny":
 		return []string{"shiny"}, nil
 	case "weather":
-		if len(sub.Options) > 0 && sub.Options[0] != nil {
-			if coords := sub.Options[0].StringValue(); coords != "" {
-				return []string{"weather", coords}, nil
-			}
+		if coords := inv.String("coords"); coords != "" {
+			return []string{"weather", coords}, nil
 		}
 		return []string{"weather"}, nil
 	}

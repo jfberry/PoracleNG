@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
-
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/gamedata"
 )
@@ -25,7 +23,7 @@ import (
 // (case-insensitive prefix-match against focused) when
 // cfg.Tracking.EverythingFlagPermissions is not "deny" — surfacing the
 // keyword the text bot recognises for "track all pokemon".
-func Pokemon(ctx context.Context, deps *bot.BotDeps, focused, userLang string) []*discordgo.ApplicationCommandOptionChoice {
+func Pokemon(ctx context.Context, deps *bot.BotDeps, focused, userLang string) []Choice {
 	focused = strings.ToLower(strings.TrimSpace(focused))
 	if deps == nil || deps.GameData == nil || deps.Translations == nil {
 		return nil
@@ -34,11 +32,11 @@ func Pokemon(ctx context.Context, deps *bot.BotDeps, focused, userLang string) [
 	// Synthetic "everything" entry — keep it first so users see it without
 	// scrolling. Cfg may be nil in tests; treat missing config as "allow"
 	// because the gate is operator-applied, not user-applied.
-	var head []*discordgo.ApplicationCommandOptionChoice
+	var head []Choice
 	if everythingAllowed(deps) {
 		if focused == "" || strings.HasPrefix("everything", focused) {
-			head = append(head, &discordgo.ApplicationCommandOptionChoice{
-				Name:  "Everything",
+			head = append(head, Choice{
+				Label: "Everything",
 				Value: "everything",
 			})
 		}
@@ -98,10 +96,10 @@ func Pokemon(ctx context.Context, deps *bot.BotDeps, focused, userLang string) [
 		results = results[:cap]
 	}
 
-	out := make([]*discordgo.ApplicationCommandOptionChoice, 0, len(head)+len(results))
+	out := make([]Choice, 0, len(head)+len(results))
 	out = append(out, head...)
 	for _, r := range results {
-		out = append(out, &discordgo.ApplicationCommandOptionChoice{Name: r.label, Value: r.canonical})
+		out = append(out, Choice{Label: r.label, Value: r.canonical})
 	}
 	return out
 }

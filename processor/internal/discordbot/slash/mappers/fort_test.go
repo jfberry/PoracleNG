@@ -4,12 +4,12 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 func TestFortMapperMissingType(t *testing.T) {
 	// No fort_type → out-of-range → error.
-	_, err := Fort(nil)
+	_, err := Fort(slashopt.Invocation{})
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -20,9 +20,9 @@ func TestFortMapperMissingType(t *testing.T) {
 }
 
 func TestFortMapperPokestop(t *testing.T) {
-	tokens, err := Fort([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Fort(opts{
 		iopt("fort_type", 0),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,9 +32,9 @@ func TestFortMapperPokestop(t *testing.T) {
 }
 
 func TestFortMapperGym(t *testing.T) {
-	tokens, err := Fort([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Fort(opts{
 		iopt("fort_type", 1),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,19 +45,19 @@ func TestFortMapperGym(t *testing.T) {
 
 func TestFortMapperOutOfRange(t *testing.T) {
 	// Bogus fort_type value out of choice range → error.
-	_, err := Fort([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Fort(opts{
 		iopt("fort_type", 99),
-	})
+	}.inv())
 	if _, ok := err.(*MapperError); !ok {
 		t.Fatalf("expected MapperError, got %v", err)
 	}
 }
 
 func TestFortMapperIncludeEmpty(t *testing.T) {
-	tokens, _ := Fort([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Fort(opts{
 		iopt("fort_type", 0),
 		bopt("include_empty", true),
-	})
+	}.inv())
 	want := []string{"pokestop", "include empty"}
 	if !reflect.DeepEqual(tokens, want) {
 		t.Errorf("tokens=%v want %v", tokens, want)
@@ -65,12 +65,12 @@ func TestFortMapperIncludeEmpty(t *testing.T) {
 }
 
 func TestFortMapperAllOptions(t *testing.T) {
-	tokens, err := Fort([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Fort(opts{
 		iopt("fort_type", 1),
 		bopt("include_empty", true),
 		iopt("distance", 1500),
 		sopt("template", "fancy"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,11 +87,11 @@ func TestLookupFort(t *testing.T) {
 }
 
 func TestFortMapperLocationAreas(t *testing.T) {
-	tokens, err := Fort([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Fort(opts{
 		iopt("fort_type", 0),
 		sopt("location", "Work"),
 		sopt("areas", "midtown"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,9 +121,9 @@ func TestFortTypeName(t *testing.T) {
 // station and everything are fort types !fort accepts; /fort must offer them.
 func TestFortMapperStationAndEverything(t *testing.T) {
 	for v, want := range map[int]string{2: "station", 3: "everything"} {
-		tokens, err := Fort([]*discordgo.ApplicationCommandInteractionDataOption{
+		tokens, err := Fort(opts{
 			iopt("fort_type", v),
-		})
+		}.inv())
 		if err != nil {
 			t.Fatal(err)
 		}

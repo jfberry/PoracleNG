@@ -296,7 +296,7 @@ type DiscordConfig struct {
 	// Token is the bot token (or list of tokens) used by the REST
 	// delivery path: DM creation, channel sends, thread sends, edits,
 	// TTH-deletes. When CommandToken is empty this token also drives
-	// the gateway side (discordgo connection + command handling +
+	// the gateway side (disgo gateway connection + command handling +
 	// reconciliation), preserving single-bot operation.
 	Token any `toml:"token"` // string or []string
 	// CommandToken, when set, splits the bot in two: this token runs
@@ -399,7 +399,7 @@ func (c DiscordConfig) DiscordTokens() []string {
 	return tomlTokens(c.Token)
 }
 
-// DiscordGatewayToken returns the bot token used for the discordgo
+// DiscordGatewayToken returns the bot token used for the Discord
 // gateway connection: command handling, reconciliation, role
 // management. Falls back to the first delivery token when
 // CommandToken is empty (single-bot operation, the historic
@@ -639,12 +639,12 @@ type TuningConfig struct {
 	WorkerPoolSize             int `toml:"worker_pool_size"`
 	BatchSize                  int `toml:"batch_size"`                   // unused: never read, has no effect
 	FlushIntervalMillis        int `toml:"flush_interval_millis"`        // unused: never read, has no effect
-	TileserverConcurrency      int `toml:"tileserver_concurrency"`       // tile worker goroutines (default 2)
-	TileserverTimeout          int `toml:"tileserver_timeout"`           // HTTP POST timeout ms (default 10000)
+	TileserverConcurrency      int `toml:"tileserver_concurrency"`       // tile worker goroutines (default 5)
+	TileserverTimeout          int `toml:"tileserver_timeout"`           // HTTP POST timeout ms (default 30000)
 	TileserverFailureThreshold int `toml:"tileserver_failure_threshold"` // circuit breaker threshold (default 5)
 	TileserverCooldownMs       int `toml:"tileserver_cooldown_ms"`       // circuit breaker cooldown ms (default 30000)
 	TileserverQueueSize        int `toml:"tileserver_queue_size"`        // async tile queue depth (default 100)
-	TileserverDeadlineMs       int `toml:"tileserver_deadline"`          // max wait for tile before fallback ms (default 10000)
+	TileserverDeadlineMs       int `toml:"tileserver_deadline"`          // max wait for tile before fallback ms (default 30000)
 	TileserverPregenTTL        int `toml:"tileserver_pregen_ttl"`        // seconds for pregenerated tile TTL (default 86400 = 1 day, -1 = no TTL)
 	GeocodingConcurrency       int `toml:"geocoding_concurrency"`
 	GeocodingTimeout           int `toml:"geocoding_timeout"` // ms

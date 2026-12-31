@@ -5,11 +5,11 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/db"
+	"github.com/pokemon/poracleng/processor/internal/discordroles"
 	"github.com/pokemon/poracleng/processor/internal/geofence"
 	"github.com/pokemon/poracleng/processor/internal/store"
 )
@@ -28,9 +28,9 @@ var (
 	webhookURLRe = regexp.MustCompile(`(?i)https?://[-A-Z0-9+&@#/%=~_|$?!:,.]*[-A-Z0-9+&@#/%=~_|$]`)
 )
 
-func (b *Bot) handleChannel(s *discordgo.Session, m *discordgo.MessageCreate, args []string) {
+func (b *Bot) handleChannel(m *message, args []string) {
 	if !bot.IsAdmin(b.Cfg, "discord", m.Author.ID) {
-		s.MessageReactionAdd(m.ChannelID, m.ID, "🙅")
+		_ = b.react(m.ChannelID, m.ID, "🙅")
 		return
 	}
 
@@ -63,9 +63,9 @@ func (b *Bot) handleChannel(s *discordgo.Session, m *discordgo.MessageCreate, ar
 	}
 
 	if hasAdd {
-		b.handleChannelAdd(s, m, isDM, webhookName, webhookURL, areaName, language, tr)
+		b.handleChannelAdd(m, isDM, webhookName, webhookURL, areaName, language, tr)
 	} else if hasRemove {
-		b.handleChannelRemove(s, m, isDM, webhookName, tr)
+		b.handleChannelRemove(m, isDM, webhookName, tr)
 	}
 }
 
@@ -102,13 +102,13 @@ func parseChannelArgs(args []string, fences []geofence.Fence) (webhookName, area
 	return webhookName, areaName, language
 }
 
-func (b *Bot) handleChannelAdd(s *discordgo.Session, m *discordgo.MessageCreate, isDM bool, webhookName, webhookURL, areaName, language string, tr interface {
+func (b *Bot) handleChannelAdd(m *message, isDM bool, webhookName, webhookURL, areaName, language string, tr interface {
 	T(string) string
 	Tf(string, ...any) string
 }) {
 	// If only one of name/url provided, reject
 	if (webhookName != "" && webhookURL == "") || (webhookName == "" && webhookURL != "") {
-		s.ChannelMessageSend(m.ChannelID, "To add webhooks, provide both a name using the `name` parameter and a url")
+		_, _ = b.sendText(m.ChannelID, "To add webhooks, provide both a name using the `name` parameter and a url")
 		return
 	}
 
@@ -122,22 +122,22 @@ func (b *Bot) handleChannelAdd(s *discordgo.Session, m *discordgo.MessageCreate,
 	} else {
 		// Channel registration — must not be DM
 		if isDM {
-			s.ChannelMessageSend(m.ChannelID, "Adding a bot controlled channel cannot be done from DM. To add webhooks, provide both a name using the `name` parameter and a url")
+			_, _ = b.sendText(m.ChannelID, "Adding a bot controlled channel cannot be done from DM. To add webhooks, provide both a name using the `name` parameter and a url")
 			return
 		}
 		targetID = m.ChannelID
 		targetType = bot.TypeDiscordChannel
 
 		// Get channel name and detect threads
-		ch, err := s.Channel(m.ChannelID)
+		ch, err := b.fetchChannel(m.ChannelID)
 		if err != nil {
 			log.Warnf("discord bot: get channel %s: %v", m.ChannelID, err)
 			targetName = m.ChannelID
 		} else {
 			targetName = ch.Name
-			if ch.Type == discordgo.ChannelTypeGuildPublicThread ||
-				ch.Type == discordgo.ChannelTypeGuildPrivateThread ||
-				ch.Type == discordgo.ChannelTypeGuildNewsThread {
+			if ch.Type == discordroles.ChannelPublicThread ||
+				ch.Type == discordroles.ChannelPrivateThread ||
+				ch.Type == discordroles.ChannelNewsThread {
 				targetType = "discord:thread"
 			}
 		}
@@ -146,7 +146,7 @@ func (b *Bot) handleChannelAdd(s *discordgo.Session, m *discordgo.MessageCreate,
 	// Check if already registered
 	existing, _ := b.Humans.Get(targetID)
 	if existing != nil {
-		s.MessageReactionAdd(m.ChannelID, m.ID, "👌")
+		_ = b.react(m.ChannelID, m.ID, "👌")
 		return
 	}
 
@@ -166,7 +166,7 @@ func (b *Bot) handleChannelAdd(s *discordgo.Session, m *discordgo.MessageCreate,
 	}
 	if err := b.Humans.Create(h); err != nil {
 		log.Errorf("discord bot: create human for channel/webhook %s: %v", targetID, err)
-		s.ChannelMessageSend(m.ChannelID, "Failed to register, check logs")
+		_, _ = b.sendText(m.ChannelID, "Failed to register, check logs")
 		return
 	}
 
@@ -175,7 +175,7 @@ func (b *Bot) handleChannelAdd(s *discordgo.Session, m *discordgo.MessageCreate,
 		log.Warnf("discord bot: create default profile for %s: %v", targetID, err)
 	}
 
-	s.MessageReactionAdd(m.ChannelID, m.ID, "✅")
+	_ = b.react(m.ChannelID, m.ID, "✅")
 
 	var reply string
 	if webhookName != "" {
@@ -184,7 +184,7 @@ func (b *Bot) handleChannelAdd(s *discordgo.Session, m *discordgo.MessageCreate,
 		reply = tr.T("msg.channel.added")
 	}
 
-	s.ChannelMessageSend(m.ChannelID, reply)
+	_, _ = b.sendText(m.ChannelID, reply)
 
 	// Trigger reload so the new human is picked up
 	if b.ReloadFunc != nil {
@@ -192,7 +192,7 @@ func (b *Bot) handleChannelAdd(s *discordgo.Session, m *discordgo.MessageCreate,
 	}
 }
 
-func (b *Bot) handleChannelRemove(s *discordgo.Session, m *discordgo.MessageCreate, isDM bool, webhookName string, tr interface {
+func (b *Bot) handleChannelRemove(m *message, isDM bool, webhookName string, tr interface {
 	T(string) string
 	Tf(string, ...any) string
 }) {
@@ -201,19 +201,19 @@ func (b *Bot) handleChannelRemove(s *discordgo.Session, m *discordgo.MessageCrea
 		var webhookID string
 		err := b.DB.Get(&webhookID, `SELECT id FROM humans WHERE name = ? AND type = 'webhook' LIMIT 1`, webhookName)
 		if err != nil || webhookID == "" {
-			s.ChannelMessageSend(m.ChannelID, "Webhook with that name does not appear to be registered")
+			_, _ = b.sendText(m.ChannelID, "Webhook with that name does not appear to be registered")
 			return
 		}
 		if err := db.DeleteHumanAndTracking(b.DB, webhookID); err != nil {
 			log.Errorf("discord bot: delete webhook %s: %v", webhookName, err)
-			s.ChannelMessageSend(m.ChannelID, "Failed to remove webhook, check logs")
+			_, _ = b.sendText(m.ChannelID, "Failed to remove webhook, check logs")
 			return
 		}
-		s.MessageReactionAdd(m.ChannelID, m.ID, "✅")
+		_ = b.react(m.ChannelID, m.ID, "✅")
 	} else {
 		// Remove channel
 		if isDM {
-			s.ChannelMessageSend(m.ChannelID, "Removing a bot controlled channel cannot be done from DM")
+			_, _ = b.sendText(m.ChannelID, "Removing a bot controlled channel cannot be done from DM")
 			return
 		}
 
@@ -224,17 +224,17 @@ func (b *Bot) handleChannelRemove(s *discordgo.Session, m *discordgo.MessageCrea
 			if prefix == "" {
 				prefix = "!"
 			}
-			s.ChannelMessageSend(m.ChannelID,
+			_, _ = b.sendText(m.ChannelID,
 				fmt.Sprintf("%s does not seem to be registered. Add it with %schannel add",
 					m.ChannelID, prefix))
 			return
 		}
 		if err := db.DeleteHumanAndTracking(b.DB, targetID); err != nil {
 			log.Errorf("discord bot: delete channel %s: %v", targetID, err)
-			s.ChannelMessageSend(m.ChannelID, "Failed to remove channel, check logs")
+			_, _ = b.sendText(m.ChannelID, "Failed to remove channel, check logs")
 			return
 		}
-		s.MessageReactionAdd(m.ChannelID, m.ID, "✅")
+		_ = b.react(m.ChannelID, m.ID, "✅")
 	}
 
 	// Trigger reload

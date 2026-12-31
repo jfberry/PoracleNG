@@ -3,16 +3,16 @@ package mappers
 import (
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 // Help maps /help options to text tokens.
 // Optional "topic" string option becomes a single positional token,
 // lower-cased for consistent matching by the text-command parser.
-func Help(opts []*discordgo.ApplicationCommandInteractionDataOption) ([]string, error) {
-	o := flattenOptions(opts)
-	if v, ok := o["topic"]; ok && v.StringValue() != "" {
-		return []string{strings.ToLower(v.StringValue())}, nil
+func Help(inv slashopt.Invocation) ([]string, error) {
+	o := inv.Options
+	if v, ok := o["topic"]; ok && v.String() != "" {
+		return []string{strings.ToLower(v.String())}, nil
 	}
 	return nil, nil
 }

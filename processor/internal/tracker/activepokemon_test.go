@@ -37,7 +37,7 @@ func TestActivePokemonTracker_RegisterAndGet(t *testing.T) {
 	// Weather changes from clear (1) to rainy (2)
 	// - Bulbasaur (grass): was boosted by clear, rainy doesn't boost grass → affected (losing boost)
 	// - Squirtle (water): was not boosted, rainy boosts water → affected (gaining boost)
-	affected := apt.GetAffectedPokemon("cell1", "user1", 1, 2, 10)
+	affected := apt.GetAffectedPokemon("cell1", "user1", 2, 10)
 	if len(affected) != 2 {
 		t.Fatalf("expected 2 affected, got %d", len(affected))
 	}
@@ -45,7 +45,7 @@ func TestActivePokemonTracker_RegisterAndGet(t *testing.T) {
 	// Weather changes from clear (1) to cloudy (4)
 	// - Bulbasaur (poison/grass): was boosted by clear (grass), cloudy boosts poison → still boosted, NOT affected
 	// - Squirtle (water): was not boosted, cloudy doesn't boost water → NOT affected
-	affected = apt.GetAffectedPokemon("cell1", "user1", 1, 4, 10)
+	affected = apt.GetAffectedPokemon("cell1", "user1", 4, 10)
 	if len(affected) != 0 {
 		t.Fatalf("expected 0 affected for cloudy, got %d", len(affected))
 	}
@@ -71,7 +71,7 @@ func TestActivePokemonTracker_ExpiryEviction(t *testing.T) {
 	})
 
 	// The expired entry should be pruned; only the active water pokemon should show
-	affected := apt.GetAffectedPokemon("cell1", "user1", 1, 2, 10)
+	affected := apt.GetAffectedPokemon("cell1", "user1", 2, 10)
 	if len(affected) != 1 {
 		t.Fatalf("expected 1 affected after expiry, got %d", len(affected))
 	}
@@ -118,7 +118,7 @@ func TestActivePokemonTracker_MaxCount(t *testing.T) {
 		})
 	}
 
-	affected := apt.GetAffectedPokemon("cell1", "user1", 1, 2, 3)
+	affected := apt.GetAffectedPokemon("cell1", "user1", 2, 3)
 	if len(affected) != 3 {
 		t.Errorf("expected maxCount=3, got %d", len(affected))
 	}
@@ -127,7 +127,7 @@ func TestActivePokemonTracker_MaxCount(t *testing.T) {
 func TestActivePokemonTracker_EmptyCellUser(t *testing.T) {
 	apt := NewActivePokemonTracker(50)
 
-	affected := apt.GetAffectedPokemon("nonexistent", "nobody", 1, 2, 10)
+	affected := apt.GetAffectedPokemon("nonexistent", "nobody", 2, 10)
 	if affected != nil {
 		t.Errorf("expected nil for nonexistent cell/user, got %v", affected)
 	}
@@ -141,7 +141,7 @@ func encID(i int) string {
 // pokemon under the new weather before the weather change is processed. The
 // re-send overwrites the stored boost flag with the post-change state, so a
 // check against that flag sees no flip and silently drops the weather alert.
-// Affected-ness must come from old vs new weather, not the latest sighting.
+// Affected-ness must come from the first sighting's boost, not the latest.
 func TestActivePokemonTracker_ResentUnderNewWeather(t *testing.T) {
 	apt := NewActivePokemonTracker(50)
 	future := time.Now().Unix() + 3600
@@ -155,25 +155,28 @@ func TestActivePokemonTracker_ResentUnderNewWeather(t *testing.T) {
 		PokemonID: 7, DisappearTime: future, Boosted: true, Types: []int{11},
 	})
 
-	affected := apt.GetAffectedPokemon("cell1", "user1", 1, 2, 10)
+	affected := apt.GetAffectedPokemon("cell1", "user1", 2, 10)
 	if len(affected) != 1 {
 		t.Fatalf("expected the re-sent squirtle to count as affected by clear→rain, got %d", len(affected))
 	}
 }
 
-// TestActivePokemonTracker_UnknownOldWeatherFallsBackToBoostFlag keeps the
-// stored boost flag as the signal when the change carries no usable old
-// weather, so an unknown prior state doesn't flag every pokemon.
-func TestActivePokemonTracker_UnknownOldWeatherFallsBackToBoostFlag(t *testing.T) {
+// TestActivePokemonTracker_FirstSeenUnderNewWeather covers a pokemon first
+// seen after the weather changed, but before the change event is handled
+// (the weather webhook lands a few seconds after the hour's first spawns).
+// The user's alert already showed the boosted stats, so the change alters
+// nothing they were told and the pokemon must not be listed.
+func TestActivePokemonTracker_FirstSeenUnderNewWeather(t *testing.T) {
 	apt := NewActivePokemonTracker(50)
 	future := time.Now().Unix() + 3600
 
-	// Water type already boosted; rain keeps it boosted → not affected.
+	// Eevee (normal, 1) first seen already boosted by partly cloudy (3).
 	apt.Register("cell1", "user1", "enc1", ActivePokemon{
-		PokemonID: 7, DisappearTime: future, Boosted: true, Types: []int{11},
+		PokemonID: 133, DisappearTime: future, Boosted: true, Types: []int{1},
 	})
 
-	if affected := apt.GetAffectedPokemon("cell1", "user1", 0, 2, 10); len(affected) != 0 {
-		t.Fatalf("expected no affected pokemon with unknown old weather, got %d", len(affected))
+	// Windy (6) → partly cloudy (3) is processed afterwards.
+	if affected := apt.GetAffectedPokemon("cell1", "user1", 3, 10); len(affected) != 0 {
+		t.Fatalf("expected an eevee first seen boosted under partly cloudy to be unaffected by windy→partly cloudy, got %d", len(affected))
 	}
 }

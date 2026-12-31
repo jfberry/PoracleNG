@@ -136,7 +136,7 @@ func writeButton(buf *bytes.Buffer, b *buttons.Def) error {
 // writeTemplateKV emits the template field. Strings with newlines get
 // triple-quoted blocks; objects get JSON-marshalled and emitted as
 // triple-quoted blocks too (matches what the operator typed when they
-// authored the entry as a TOML """...""" body containing JSON).
+// authored the entry as a TOML multi-line literal string body containing JSON).
 func writeTemplateKV(buf *bytes.Buffer, key string, v any) error {
 	switch t := v.(type) {
 	case string:
@@ -214,21 +214,87 @@ func writeTemplateKV2(buf *bytes.Buffer, key string, v any) error {
 	}
 }
 
-// writeMultilineKV emits  key = """\n<body>\n"""  with optional indent
-// before the key. The closing `"""` is deliberately written at column
-// 0, not at the key's indent: per the TOML spec any whitespace before
-// the closing fence is included in the string body. Matching the key
-// indent would silently append trailing whitespace to every operator's
-// template on every save round-trip. Embedded triple-quote sequences
-// in the body are escaped (rare in practice).
+// writeMultilineKV emits the key, an opening fence, the body and a
+// closing fence, with optional indent before the key. The closing
+// fence is deliberately written at column 0, not at the key's indent:
+// per the TOML spec any whitespace before the closing fence is part of
+// the string. Matching the key indent would silently append trailing
+// whitespace to every operator's template on every save round-trip.
+//
+// Bodies are written as TOML multi-line literal strings (triple single
+// quotes), where nothing is an escape, so JSON templates read back byte
+// for byte and keep their natural \n and \" form. A body a literal
+// string can't hold (one containing a triple single quote, or a control
+// character other than tab or newline) falls back to a multi-line basic
+// string (triple double quotes) escaped by escapeMultilineBasic.
 func writeMultilineKV(buf *bytes.Buffer, key, body, indent string) {
-	body = strings.ReplaceAll(body, `"""`, `\"\"\"`)
 	body = strings.TrimRight(body, "\n")
+	fence, escaped := "'''", body
+	if !fitsMultilineLiteral(body) {
+		fence, escaped = `"""`, escapeMultilineBasic(body)
+	}
 	buf.WriteString(indent)
 	buf.WriteString(key)
-	buf.WriteString(" = \"\"\"\n")
-	buf.WriteString(body)
-	buf.WriteString("\n\"\"\"\n")
+	buf.WriteString(" = ")
+	buf.WriteString(fence)
+	buf.WriteByte('\n')
+	buf.WriteString(escaped)
+	buf.WriteByte('\n')
+	buf.WriteString(fence)
+	buf.WriteByte('\n')
+}
+
+// fitsMultilineLiteral reports whether s can be written verbatim as the
+// body of a TOML multi-line literal string: no triple single quote
+// (which would close it) and no control characters besides tab and newline. A trailing
+// quote is fine because writeMultilineKV puts a newline before the
+// closing fence.
+func fitsMultilineLiteral(s string) bool {
+	if strings.Contains(s, "'''") {
+		return false
+	}
+	for _, r := range s {
+		if (r < 0x20 && r != '\n' && r != '\t') || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// escapeMultilineBasic escapes s for the body of a TOML multi-line
+// basic string ("""..."""). Backslashes are doubled, every quote that
+// would complete a run of three is escaped so the body can't close the
+// string early, and control characters other than tab and newline
+// (which TOML forbids there) become \uXXXX escapes. Newlines and tabs
+// stay literal so templates remain readable.
+func escapeMultilineBasic(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + len(s)/16)
+	quotes := 0
+	for _, r := range s {
+		if r == '"' {
+			quotes++
+			if quotes == 3 {
+				b.WriteString(`\"`)
+				quotes = 0
+				continue
+			}
+			b.WriteRune(r)
+			continue
+		}
+		quotes = 0
+		switch {
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r == '\n' || r == '\t':
+			b.WriteRune(r)
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, `\u%04X`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // writeStringKV emits a top-level scalar string key/value with no

@@ -56,7 +56,7 @@ func TestEncodeTOML_RoundTrip(t *testing.T) {
 	// Multi-line template bodies must use triple-quoted strings rather
 	// than single-line escaped form — operators saving via the editor
 	// shouldn't see their templates collapsed into one line of escapes.
-	if !strings.Contains(string(encoded), "template = \"\"\"") {
+	if !strings.Contains(string(encoded), "template = '''") {
 		t.Errorf("multi-line template not emitted as triple-quoted block:\n%s", encoded)
 	}
 	if strings.Contains(string(encoded), `\"embed\"`) {
@@ -128,7 +128,7 @@ func TestEncodeTOML_ObjectInlineTemplate(t *testing.T) {
 	// The opening `{` of the marshalled body must be at column 0, not
 	// indented — a per-line prefix bug would push it to "  {".
 	got := string(encoded)
-	if !strings.Contains(got, "response_template_inline = \"\"\"\n{\n") {
+	if !strings.Contains(got, "response_template_inline = '''\n{\n") {
 		t.Errorf("response_template_inline body has leading whitespace on opening brace:\n%s", got)
 	}
 
@@ -149,5 +149,81 @@ func TestEncodeTOML_ObjectInlineTemplate(t *testing.T) {
 	// any leading space would mean the encoder prefix leaked through.
 	if !strings.HasPrefix(body, "{") {
 		t.Errorf("body has leading whitespace, indent leaked into parsed value: %q", body)
+	}
+}
+
+// TestEncodeTOML_PreservesBackslashes guards the editor-save path: a
+// JSON template body carries escapes such as \n, \" and \\ that must
+// survive the TOML round-trip byte for byte. Bodies are written as
+// multi-line literal strings, where TOML decodes nothing; a body a
+// literal string can't hold (containing a triple single quote or a CR)
+// falls back to an escaped multi-line basic string. Both paths are
+// covered.
+func TestEncodeTOML_PreservesBackslashes(t *testing.T) {
+	// The writer always ends a multi-line body with one newline, so the
+	// multi-line sources carry one too.
+	literal := "{\n  \"content\": \"line one\\nline two \\\"quoted\\\" C:\\\\path \\u00e9 it's\",\n\t\"x\": \"\"\"\"\"\"\n}\n"
+	fallback := "{\n  \"content\": \"a\\nb ''' \\\\ \\\"\"\"\"\"\",\r\n  \"y\": 1\n}\n"
+	inline := "{\n  \"embed\": {\n    \"description\": \"{{#each pvpGreat}}#{{rank}}\\n{{/each}}\"\n  }\n}\n"
+	text := "first\\nsecond\nthird\n"
+	source := []DTSEntry{
+		{
+			Type:     "monster",
+			ID:       "1",
+			Platform: "discord",
+			Language: "en",
+			Template: literal,
+			Buttons: []buttons.Def{
+				{ID: "pvp", Label: "PVP", ResponseTemplateInline: inline},
+				{ID: "txt", Label: "Text", ResponseText: text},
+			},
+		},
+		{
+			Type:     "monster",
+			ID:       "2",
+			Platform: "discord",
+			Language: "en",
+			Template: fallback,
+		},
+	}
+
+	encoded, err := encodeTOML(source)
+	if err != nil {
+		t.Fatalf("encodeTOML: %v", err)
+	}
+	out := string(encoded)
+	for _, want := range []string{
+		"template = '''\n{\n  \"content\": \"line one\\nline two",
+		"response_template_inline = '''\n",
+		"response_text = '''\n",
+		"template = \"\"\"\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("encoded TOML missing %q:\n%s", want, out)
+		}
+	}
+
+	path := filepath.Join(t.TempDir(), "monster.toml")
+	if err := os.WriteFile(path, encoded, 0644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	reloaded, err := loadTOMLFile(path)
+	if err != nil {
+		t.Fatalf("loadTOMLFile: %v\n%s", err, out)
+	}
+	if len(reloaded) != 2 || len(reloaded[0].Buttons) != 2 {
+		t.Fatalf("unexpected shape after reload: %+v", reloaded)
+	}
+	if got := reloaded[0].Template; got != literal {
+		t.Errorf("literal template changed in round-trip\n got: %q\nwant: %q\nfile:\n%s", got, literal, out)
+	}
+	if got := reloaded[1].Template; got != fallback {
+		t.Errorf("fallback template changed in round-trip\n got: %q\nwant: %q\nfile:\n%s", got, fallback, out)
+	}
+	if got := reloaded[0].Buttons[0].ResponseTemplateInline; got != inline {
+		t.Errorf("response_template_inline changed in round-trip\n got: %q\nwant: %q", got, inline)
+	}
+	if got := reloaded[0].Buttons[1].ResponseText; got != text {
+		t.Errorf("response_text changed in round-trip\n got: %q\nwant: %q", got, text)
 	}
 }

@@ -4,11 +4,11 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 func TestRaidMapperNeitherBossNorLevel(t *testing.T) {
-	_, err := Raid(nil)
+	_, err := Raid(slashopt.Invocation{})
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected *MapperError, got %T", err)
@@ -19,10 +19,10 @@ func TestRaidMapperNeitherBossNorLevel(t *testing.T) {
 }
 
 func TestRaidMapperBossAndLevel(t *testing.T) {
-	_, err := Raid([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Raid(opts{
 		sopt("boss", "Mewtwo"),
 		sopt("level", "5"),
-	})
+	}.inv())
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected *MapperError, got %T", err)
@@ -33,9 +33,9 @@ func TestRaidMapperBossAndLevel(t *testing.T) {
 }
 
 func TestRaidMapperBossOnly(t *testing.T) {
-	tokens, err := Raid([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Raid(opts{
 		sopt("boss", "Mewtwo"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,9 +45,9 @@ func TestRaidMapperBossOnly(t *testing.T) {
 }
 
 func TestRaidMapperLevelOnly(t *testing.T) {
-	tokens, err := Raid([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Raid(opts{
 		sopt("level", "5"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,9 +57,9 @@ func TestRaidMapperLevelOnly(t *testing.T) {
 }
 
 func TestRaidMapperLevelLowercased(t *testing.T) {
-	tokens, _ := Raid([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Raid(opts{
 		sopt("level", "Legendary"),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"legendary"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
@@ -76,10 +76,10 @@ func TestRaidMapperTeam(t *testing.T) {
 		{3, "instinct"},
 	}
 	for _, c := range cases {
-		tokens, err := Raid([]*discordgo.ApplicationCommandInteractionDataOption{
+		tokens, err := Raid(opts{
 			sopt("level", "5"),
 			iopt("team", c.teamVal),
-		})
+		}.inv())
 		if err != nil {
 			t.Fatalf("team=%d: %v", c.teamVal, err)
 		}
@@ -91,10 +91,10 @@ func TestRaidMapperTeam(t *testing.T) {
 }
 
 func TestRaidMapperDistance(t *testing.T) {
-	tokens, _ := Raid([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Raid(opts{
 		sopt("level", "5"),
 		iopt("distance", 750),
-	})
+	}.inv())
 	want := []string{"5", "d750"}
 	if !reflect.DeepEqual(tokens, want) {
 		t.Errorf("tokens=%v want %v", tokens, want)
@@ -102,20 +102,20 @@ func TestRaidMapperDistance(t *testing.T) {
 }
 
 func TestRaidMapperClean(t *testing.T) {
-	tokens, _ := Raid([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Raid(opts{
 		sopt("level", "5"),
 		bopt("clean", true),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"5", "clean"}) {
 		t.Errorf("tokens=%v", tokens)
 	}
 }
 
 func TestRaidMapperTemplate(t *testing.T) {
-	tokens, _ := Raid([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Raid(opts{
 		sopt("boss", "mewtwo"),
 		sopt("template", "rsvp"),
-	})
+	}.inv())
 	want := []string{"mewtwo", "template:rsvp"}
 	if !reflect.DeepEqual(tokens, want) {
 		t.Errorf("tokens=%v want %v", tokens, want)
@@ -123,13 +123,13 @@ func TestRaidMapperTemplate(t *testing.T) {
 }
 
 func TestRaidMapperAllOptions(t *testing.T) {
-	tokens, err := Raid([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Raid(opts{
 		sopt("level", "mega"),
 		iopt("team", 2),
 		iopt("distance", 1000),
 		bopt("clean", true),
 		sopt("template", "fancy"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,11 +140,11 @@ func TestRaidMapperAllOptions(t *testing.T) {
 }
 
 func TestRaidMapperLocationAreas(t *testing.T) {
-	tokens, err := Raid([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Raid(opts{
 		sopt("boss", "mewtwo"),
 		sopt("location", "Work"),
 		sopt("areas", "london"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,10 +155,10 @@ func TestRaidMapperLocationAreas(t *testing.T) {
 }
 
 func TestRaidMapper_Costume(t *testing.T) {
-	tokens, err := Raid([]*discordgo.ApplicationCommandInteractionDataOption{
-		{Name: "boss", Type: discordgo.ApplicationCommandOptionString, Value: "pikachu"},
-		{Name: "costume", Type: discordgo.ApplicationCommandOptionString, Value: "1"},
-	})
+	tokens, err := Raid(opts{
+		sopt("boss", "pikachu"),
+		sopt("costume", "1"),
+	}.inv())
 	if err != nil {
 		t.Fatalf("Raid mapper error: %v", err)
 	}
@@ -168,10 +168,10 @@ func TestRaidMapper_Costume(t *testing.T) {
 }
 
 func TestRaidMapper_Form(t *testing.T) {
-	tokens, err := Raid([]*discordgo.ApplicationCommandInteractionDataOption{
-		{Name: "boss", Type: discordgo.ApplicationCommandOptionString, Value: "pikachu"},
-		{Name: "form", Type: discordgo.ApplicationCommandOptionString, Value: "alolan"},
-	})
+	tokens, err := Raid(opts{
+		sopt("boss", "pikachu"),
+		sopt("form", "alolan"),
+	}.inv())
 	if err != nil {
 		t.Fatalf("Raid mapper error: %v", err)
 	}
@@ -187,11 +187,11 @@ func TestLookupRaid(t *testing.T) {
 }
 
 func TestRaidMapperEdit(t *testing.T) {
-	tokens, _ := Raid([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, _ := Raid(opts{
 		sopt("level", "5"),
 		sopt("clean", "yes"),
 		sopt("edit", "yes"),
-	})
+	}.inv())
 	if !reflect.DeepEqual(tokens, []string{"5", "clean", "edit"}) {
 		t.Errorf("tokens=%v", tokens)
 	}

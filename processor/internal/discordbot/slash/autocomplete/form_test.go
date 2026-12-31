@@ -51,7 +51,7 @@ func TestForm_ResolvesByCanonicalName(t *testing.T) {
 	if len(out) != 1 {
 		t.Fatalf("expected 1 named form choice for Exeggutor, got %d (%+v)", len(out), out)
 	}
-	if out[0].Name != "Alolan" {
+	if out[0].Label != "Alolan" {
 		t.Errorf("expected 'Alolan' form, got %+v", out)
 	}
 }
@@ -88,7 +88,7 @@ func TestForm_OmitsFormZero(t *testing.T) {
 func TestForm_FiltersBySubstring(t *testing.T) {
 	deps := formTestDeps(t)
 	out := Form(context.Background(), deps, "exeggutor", "alol", "en")
-	if len(out) != 1 || out[0].Name != "Alolan" {
+	if len(out) != 1 || out[0].Label != "Alolan" {
 		t.Errorf("expected only 'Alolan' for 'alol' filter, got %+v", out)
 	}
 }
@@ -127,7 +127,7 @@ func TestForm_DedupesDuplicateLabels(t *testing.T) {
 	out := Form(context.Background(), deps, "exeggutor", "", "en")
 	normalCount := 0
 	for _, c := range out {
-		if strings.EqualFold(c.Name, "normal") {
+		if strings.EqualFold(c.Label, "normal") {
 			normalCount++
 		}
 	}
@@ -142,8 +142,8 @@ func TestForm_NamedValueIsLowercase(t *testing.T) {
 	deps := formTestDeps(t)
 	out := Form(context.Background(), deps, "exeggutor", "", "en")
 	for _, c := range out {
-		if c.Name == "Alolan" {
-			if v, _ := c.Value.(string); !strings.EqualFold(v, "alolan") {
+		if c.Label == "Alolan" {
+			if v := c.Value; !strings.EqualFold(v, "alolan") {
 				t.Errorf("Alolan value=%q, want 'alolan'", v)
 			}
 			return

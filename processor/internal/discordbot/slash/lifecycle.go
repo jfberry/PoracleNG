@@ -4,6 +4,8 @@ import (
 	"fmt"
 
 	log "github.com/sirupsen/logrus"
+
+	"github.com/pokemon/poracleng/processor/internal/discordbot/disgoutil"
 )
 
 // ForceResync forces a full push to Discord by temporarily enabling
@@ -29,11 +31,19 @@ func (d *Dispatcher) ForceResync() error {
 // entry. Used by !poracle-admin slash clear-guild <id> to target a single
 // guild without touching others.
 func (d *Dispatcher) ClearSingleGuild(guildID string) error {
-	api := d.commandsAPI
+	api := d.api()
 	if api == nil {
-		api = d.session
+		return errNoCommandsAPI
 	}
-	if _, err := api.ApplicationCommandBulkOverwrite(d.appID, guildID, nil); err != nil {
+	appID, ok := d.parsedAppID()
+	if !ok {
+		return fmt.Errorf("clear guild %s slash commands: application id %q is not a valid snowflake", guildID, d.appID)
+	}
+	gid, ok := disgoutil.ParseID(guildID)
+	if !ok {
+		return fmt.Errorf("clear guild slash commands: %q is not a valid guild id", guildID)
+	}
+	if err := overwrite(api, appID, gid, nil); err != nil {
 		return fmt.Errorf("clear guild %s slash commands: %w", guildID, err)
 	}
 	if d.cfg.CachePath != "" {

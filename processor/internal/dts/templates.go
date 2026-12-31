@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -97,9 +98,11 @@ type TemplateStore struct {
 	cache       map[string]*raymond.Template
 	sourceCache map[string]string
 	tileUsage   map[string]bool
-	partials    map[string]string
-	configDir   string
-	fallbackDir string
+	// perUserUsage caches UsesPerUserFields per resolved template key.
+	perUserUsage map[string]bool
+	partials     map[string]string
+	configDir    string
+	fallbackDir  string
 	// defaultLocale is the configured [general] locale, used as a last
 	// resort before "any language" in selectEntry. Without it, a user
 	// whose language has no template (e.g. legacy lang="nl" with no NL
@@ -112,11 +115,12 @@ type TemplateStore struct {
 // LoadTemplates reads dts.json from configDir (preferred) or fallbackDir.
 func LoadTemplates(configDir, fallbackDir string) (*TemplateStore, error) {
 	ts := &TemplateStore{
-		cache:       make(map[string]*raymond.Template),
-		sourceCache: make(map[string]string),
-		tileUsage:   make(map[string]bool),
-		configDir:   configDir,
-		fallbackDir: fallbackDir,
+		cache:        make(map[string]*raymond.Template),
+		sourceCache:  make(map[string]string),
+		tileUsage:    make(map[string]bool),
+		perUserUsage: make(map[string]bool),
+		configDir:    configDir,
+		fallbackDir:  fallbackDir,
 	}
 
 	ts.partials = loadPartials(configDir, fallbackDir)
@@ -346,40 +350,65 @@ func (ts *TemplateStore) Reload(configDir, fallbackDir string) error {
 	ts.cache = make(map[string]*raymond.Template)
 	ts.sourceCache = make(map[string]string)
 	ts.tileUsage = make(map[string]bool)
+	ts.perUserUsage = make(map[string]bool)
 	ts.configDir = configDir
 	ts.fallbackDir = fallbackDir
 	ts.mu.Unlock()
 	return nil
 }
 
+// LookupStatus says why a template lookup did or didn't produce a compiled
+// template. A selected entry that fails to load or compile is NOT the same
+// as no entry matching: the operator's template was found and is broken, so
+// the fix is in the template, not in its type/platform/id/language keys.
+type LookupStatus int
+
+const (
+	LookupOK           LookupStatus = iota // compiled template returned
+	LookupNotFound                         // no entry matched the selection chain
+	LookupLoadError                        // entry matched, but its templateFile couldn't be read (or it has no content)
+	LookupCompileError                     // entry matched, but the Handlebars source failed to parse
+)
+
 // Get finds and returns a compiled template using the selection chain.
-// Returns nil if no matching entry exists or if compilation fails.
+// Returns nil if no matching entry exists or if compilation fails; use
+// Lookup to tell those apart.
 func (ts *TemplateStore) Get(templateType, platform, templateID, language string) *raymond.Template {
+	tmpl, _ := ts.Lookup(templateType, platform, templateID, language)
+	return tmpl
+}
+
+// Lookup is Get plus the reason a nil template was returned. A selected
+// entry that fails to load or compile is reported as such and does not fall
+// through to the bundled fallback: the error is logged with the parser's
+// message, and the status lets the renderer tell the operator their
+// template is broken rather than missing.
+func (ts *TemplateStore) Lookup(templateType, platform, templateID, language string) (*raymond.Template, LookupStatus) {
 	ts.mu.RLock()
 	key := cacheKey(templateType, platform, templateID, language)
 	if cached, ok := ts.cache[key]; ok {
 		ts.mu.RUnlock()
-		return cached
+		return cached, LookupOK
 	}
 	ts.mu.RUnlock()
 
 	// Find matching entry via selection chain
 	entry := ts.selectEntry(templateType, platform, templateID, language)
 	if entry == nil {
-		return nil
+		return nil, LookupNotFound
 	}
 
 	// Resolve and compile
 	tmplStr, err := resolveTemplate(*entry, ts.configDir)
 	if err != nil {
 		log.Errorf("dts: resolve template %s/%s/%s/%s: %v", templateType, platform, templateID, language, err)
-		return nil
+		return nil, LookupLoadError
 	}
 
 	compiled, err := raymond.Parse(tmplStr)
 	if err != nil {
 		log.Errorf("dts: compile template %s/%s/%s/%s: %v", templateType, platform, templateID, language, err)
-		return nil
+		return nil, LookupCompileError
 	}
 
 	// Register partials on this template instance (not globally, so reloads work)
@@ -395,7 +424,7 @@ func (ts *TemplateStore) Get(templateType, platform, templateID, language string
 	ts.sourceCache[key] = tmplStr
 	ts.mu.Unlock()
 
-	return compiled
+	return compiled, LookupOK
 }
 
 // Exists checks whether a template with the given ID exists for the type and
@@ -478,6 +507,7 @@ func (ts *TemplateStore) ClearCache() {
 	ts.cache = make(map[string]*raymond.Template)
 	ts.sourceCache = make(map[string]string)
 	ts.tileUsage = make(map[string]bool)
+	ts.perUserUsage = make(map[string]bool)
 	ts.mu.Unlock()
 }
 
@@ -485,10 +515,56 @@ func (ts *TemplateStore) ClearCache() {
 // references staticMap/staticmap. Uses the same selection chain as Get().
 // Returns true (conservative) if the template can't be found.
 func (ts *TemplateStore) UsesTile(templateType, platform, templateID, language string) bool {
+	return ts.sourceUses(func(t *TemplateStore) map[string]bool { return t.tileUsage }, templateType, platform, templateID, language, func(source string) bool {
+		return strings.Contains(strings.ToLower(source), "staticmap")
+	})
+}
+
+// perUserFieldRe matches a reference to one of the per-user fields the group
+// renderer only supplies when it renders a user on their own: distance,
+// bearing, bearingEmoji and userTrackDistance. Case-sensitive with identifier
+// boundaries, so userDistanceTrack (a group-level field) and literal text
+// such as "Distance:" do not count.
+var perUserFieldRe = regexp.MustCompile(`(^|[^A-Za-z0-9_])(distance|bearing|bearingEmoji|userTrackDistance)([^A-Za-z0-9_]|$)`)
+
+// partialRefRe matches a partial call ({{> name}} or {{#> name}}).
+var partialRefRe = regexp.MustCompile(`\{\{~?#?>`)
+
+// UsesPerUserFields reports whether the resolved template for the given
+// parameters references a per-user field (distance, bearing, bearingEmoji,
+// userTrackDistance). Group rendering uses this to render such templates
+// once per user instead of once per group. A template that calls a partial
+// is checked against every partial as well, since partials can reference
+// the fields. Returns true (conservative) if the template can't be found.
+func (ts *TemplateStore) UsesPerUserFields(templateType, platform, templateID, language string) bool {
+	return ts.sourceUses(func(t *TemplateStore) map[string]bool { return t.perUserUsage }, templateType, platform, templateID, language, func(source string) bool {
+		if perUserFieldRe.MatchString(source) {
+			return true
+		}
+		if !partialRefRe.MatchString(source) {
+			return false
+		}
+		ts.mu.RLock()
+		defer ts.mu.RUnlock()
+		for _, p := range ts.partials {
+			if perUserFieldRe.MatchString(p) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// sourceUses resolves the template for the given parameters, applies uses to
+// its source and caches the answer in the usage map that usage selects (one of
+// the TemplateStore's per-key maps, cleared whenever the template cache is;
+// selected under the lock because reloads replace it). Returns true
+// (conservative) if the template can't be found.
+func (ts *TemplateStore) sourceUses(usage func(*TemplateStore) map[string]bool, templateType, platform, templateID, language string, uses func(source string) bool) bool {
 	key := cacheKey(templateType, platform, templateID, language)
 
 	ts.mu.RLock()
-	if result, ok := ts.tileUsage[key]; ok {
+	if result, ok := usage(ts)[key]; ok {
 		ts.mu.RUnlock()
 		return result
 	}
@@ -507,13 +583,13 @@ func (ts *TemplateStore) UsesTile(templateType, platform, templateID, language s
 		return true // conservative
 	}
 
-	uses := strings.Contains(strings.ToLower(source), "staticmap")
+	result := uses(source)
 
 	ts.mu.Lock()
-	ts.tileUsage[key] = uses
+	usage(ts)[key] = result
 	ts.mu.Unlock()
 
-	return uses
+	return result
 }
 
 func cacheKey(templateType, platform, templateID, language string) string {
@@ -1232,6 +1308,7 @@ func (ts *TemplateStore) SaveEntry(inc DTSEntry) error {
 	ts.cache = make(map[string]*raymond.Template)
 	ts.sourceCache = make(map[string]string)
 	ts.tileUsage = make(map[string]bool)
+	ts.perUserUsage = make(map[string]bool)
 	configDir := ts.configDir
 
 	// Collect entries sharing the savePath for the TOML re-encode path.
@@ -1322,6 +1399,7 @@ func (ts *TemplateStore) DeleteEntry(filterType, filterPlatform, filterLanguage,
 		ts.cache = make(map[string]*raymond.Template)
 		ts.sourceCache = make(map[string]string)
 		ts.tileUsage = make(map[string]bool)
+		ts.perUserUsage = make(map[string]bool)
 		found = true
 		break
 	}

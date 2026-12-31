@@ -1,3 +1,5 @@
+> **Note:** the Discord implementation has since moved from discordgo to disgo (see `docs/superpowers/specs/2026-12-09-disgo-port-design.md`). Type names in this document refer to discordgo.
+
 # Discord Slash Commands — Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

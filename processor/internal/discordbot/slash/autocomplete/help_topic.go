@@ -3,8 +3,6 @@ package autocomplete
 import (
 	"sort"
 
-	"github.com/bwmarrin/discordgo"
-
 	"github.com/pokemon/poracleng/processor/internal/bot"
 )
 
@@ -19,7 +17,7 @@ import (
 // Admin-only topics are withheld from non-admins: the command answers those
 // with the 🙅 unknown-topic reply, and offering a suggestion that is then
 // refused is worse than offering nothing.
-func HelpTopic(deps *bot.BotDeps, focused, platform string, isAdmin bool) []*discordgo.ApplicationCommandOptionChoice {
+func HelpTopic(deps *bot.BotDeps, focused, platform string, isAdmin bool) []Choice {
 	if deps == nil || deps.DTS == nil {
 		return nil
 	}

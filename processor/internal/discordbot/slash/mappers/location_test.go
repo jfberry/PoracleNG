@@ -4,11 +4,11 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/slash/slashopt"
 )
 
 func TestLocationMapperNoSubcommand(t *testing.T) {
-	_, err := Location(nil)
+	_, err := Location(slashopt.Invocation{})
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -19,9 +19,9 @@ func TestLocationMapperNoSubcommand(t *testing.T) {
 }
 
 func TestLocationMapperAdd(t *testing.T) {
-	tokens, err := Location([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Location(opts{
 		subopt("add", sopt("name", "Home"), sopt("place", "51.5,-0.1")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,9 +33,9 @@ func TestLocationMapperAdd(t *testing.T) {
 
 func TestLocationMapperAddPlaceName(t *testing.T) {
 	// Place names are passed through unchanged; geocoding is the text command's job.
-	tokens, err := Location([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Location(opts{
 		subopt("add", sopt("name", "Work"), sopt("place", "London")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,9 +46,9 @@ func TestLocationMapperAddPlaceName(t *testing.T) {
 }
 
 func TestLocationMapperAddMissingName(t *testing.T) {
-	_, err := Location([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Location(opts{
 		subopt("add", sopt("place", "51.5,-0.1")),
-	})
+	}.inv())
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -59,9 +59,9 @@ func TestLocationMapperAddMissingName(t *testing.T) {
 }
 
 func TestLocationMapperAddMissingPlace(t *testing.T) {
-	_, err := Location([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Location(opts{
 		subopt("add", sopt("name", "Home")),
-	})
+	}.inv())
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -72,9 +72,9 @@ func TestLocationMapperAddMissingPlace(t *testing.T) {
 }
 
 func TestLocationMapperList(t *testing.T) {
-	tokens, err := Location([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Location(opts{
 		subopt("list"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,9 +85,9 @@ func TestLocationMapperList(t *testing.T) {
 }
 
 func TestLocationMapperShow(t *testing.T) {
-	tokens, err := Location([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Location(opts{
 		subopt("show", sopt("name", "Home")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,9 +98,9 @@ func TestLocationMapperShow(t *testing.T) {
 }
 
 func TestLocationMapperRemove(t *testing.T) {
-	tokens, err := Location([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Location(opts{
 		subopt("remove", sopt("name", "Home")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,9 +111,9 @@ func TestLocationMapperRemove(t *testing.T) {
 }
 
 func TestLocationMapperSetDefault(t *testing.T) {
-	tokens, err := Location([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Location(opts{
 		subopt("set-default", sopt("place", "51.5,-0.1")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -124,9 +124,9 @@ func TestLocationMapperSetDefault(t *testing.T) {
 }
 
 func TestLocationMapperSetDefaultPlaceName(t *testing.T) {
-	tokens, err := Location([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Location(opts{
 		subopt("set-default", sopt("place", "London")),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -137,9 +137,9 @@ func TestLocationMapperSetDefaultPlaceName(t *testing.T) {
 }
 
 func TestLocationMapperSetDefaultMissingPlace(t *testing.T) {
-	_, err := Location([]*discordgo.ApplicationCommandInteractionDataOption{
+	_, err := Location(opts{
 		subopt("set-default"),
-	})
+	}.inv())
 	me, ok := err.(*MapperError)
 	if !ok {
 		t.Fatalf("expected MapperError, got %T", err)
@@ -150,9 +150,9 @@ func TestLocationMapperSetDefaultMissingPlace(t *testing.T) {
 }
 
 func TestLocationMapperRemoveDefault(t *testing.T) {
-	tokens, err := Location([]*discordgo.ApplicationCommandInteractionDataOption{
+	tokens, err := Location(opts{
 		subopt("remove-default"),
-	})
+	}.inv())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,7 +18,7 @@ Processor (Go, port 3030)
     |  - Renders DTS Handlebars templates (jfberry/raymond) into Discord/Telegram messages
     |  - Delivers messages directly via Discord REST API and Telegram Bot API
     |  - Serves all /api/* endpoints (tracking CRUD, humans, profiles, geofence, tiles, config, masterdata, roles)
-    |  - Discord bot (discordgo gateway: commands, reconciliation, role management)
+    |  - Discord bot (disgo gateway: commands, reconciliation, role management)
     |  - Telegram bot (go-telegram-bot-api: commands, reconciliation)
     v
 Discord / Telegram
@@ -99,7 +99,7 @@ processor/                      # Go binary
       permissions.go            # Admin checks, command security, delegated admin
       target.go                 # BuildTarget (user/webhook override resolution)
       commands/                 # ~35 command implementations
-    discordbot/                 # Discord gateway bot (discordgo)
+    discordbot/                 # Discord gateway bot (disgo)
       bot.go                    # Gateway setup, message handling, NLP suggest
       reconciliation.go         # Periodic role sync + event-driven reconciliation
       channel.go, webhook.go    # Channel/webhook management commands
@@ -200,7 +200,7 @@ Enrichment is computed in three layers:
 
 **Per-user enrichment** (computed per matched user):
 - PVP display lists filtered by user's tracking criteria
-- Distance and bearing from user's location (pokemon only — other types render per group, see step 4 of Template Rendering)
+- Distance and bearing from user's location (pokemon; other types get them only when the template uses them, see step 4 of Template Rendering)
 
 The enrichment is structured as `enrichment` (base), `perLanguageEnrichment` (keyed by language code), and `perUserEnrichment` (keyed by user ID). The DTS `LayeredView` merges these layers at render time without copying.
 
@@ -215,10 +215,12 @@ The processor renders DTS templates using `jfberry/raymond` (a fork of `mailgun/
 1. Webhook handler enqueues a `RenderJob` to the render channel (buffered, configurable pool size)
 2. Render worker picks up the job, resolves pending static map tile (blocking wait with deadline)
 3. For each matched user: build `LayeredView` (8-layer priority lookup), select DTS template, render with raymond, URL-shorten `<S< ... >S>` markers, parse JSON result, append ping
-4. **Group rendering optimization**: for non-pokemon types, users with the same (template, platform, language, distance-vs-area rule) share a single render; nothing is patched per user afterward (only the ping is appended). So non-pokemon views have no per-user fields — `distance`/`bearing` exist only for pokemon (per-user enrichment); `userDistanceTrack` works everywhere because it is part of the group key
+4. **Group rendering optimization**: for non-pokemon types, users with the same (template, platform, language, distance-vs-area rule) share a single render; nothing is patched per user afterward (only the ping is appended). `userDistanceTrack` works everywhere because it is part of the group key. A template that references `distance`, `bearing`, `bearingEmoji` or `userTrackDistance` (directly or in a partial it calls) gets a group per user, filled from that user's `MatchedUser`; `TemplateStore.UsesPerUserFields` decides this per resolved template, cached like `UsesTile`
 5. Rendered delivery jobs dispatched directly to the `delivery.Dispatcher`
 
-**Queue pressure**: When the render channel is >80% full, tile generation is skipped to reduce backpressure.
+**Queue pressure**: When the render channel is >80% full, the tile gate doesn't wait for the tile (a tile that has already arrived is still used).
+
+**Tile give-up** (`resolveTilePending` in `cmd/processor/render.go`): when the gate stops waiting (deadline or queue pressure) it applies the fallback (inline mode too), logs a WARN with the tile queue depth, counts it (`ProcessorService.tileStats`, shown in the status line's `Tiles:` part with the resolver's `staticmap.Stats`), and calls `TilePending.Abandon`. Each `TilePending` carries a context ending at its deadline or on Abandon: the tile worker skips a request whose context has ended and cancels its HTTP calls when it ends mid-flight. Such cancellations return `errTileAbandoned`, which the breaker ignores (`breaker.Config.IsExcluded`), unless the request hit its deadline after having at least half of it to itself (a genuinely slow tileserver). Defaults: 5 tile workers, 30s timeout and deadline (`staticmap.Default*`).
 
 **Shutdown ordering** (`ProcessorService.Close` in `cmd/processor/main.go`): webhook workers → render channel (close) → render workers (drain) → dispatcher (stop, which stops its queue and tracker) → static map (close) → duplicates → weather tracker (stops the cell-eviction sweep) → rate limiter → gym state save → geocoder (close).
 
@@ -237,7 +239,7 @@ Delivery is handled via platform REST APIs (Discord API v10, Telegram Bot API).
 - Edit-before-send: if a job has an edit key matching a tracked message, edits instead of sending new
 
 **Discord** (`delivery/discord.go`):
-- Pure REST API (Discord API v10) — separate from the discordgo gateway used for commands/reconciliation
+- Pure REST API (Discord API v10) — separate from the disgo gateway used for commands/reconciliation
 - DM channel creation and caching
 - Channel, thread, and webhook sending
 - Image upload as multipart form data (`uploadEmbedImages` feature)
@@ -290,7 +292,7 @@ Post-match filters on buffered matches (#311), split between buffer time (`buffe
 
 ## Discord Reconciliation
 
-Reconciliation syncs Discord role membership with Poracle user registration. Runs in-process via discordgo in `internal/discordbot/reconciliation.go`. Configured via `[reconciliation.discord]` and triggered by `[discord] check_role = true`.
+Reconciliation syncs Discord role membership with Poracle user registration. Runs in-process via disgo in `internal/discordbot/reconciliation.go`. Configured via `[reconciliation.discord]` and triggered by `[discord] check_role = true`.
 
 **Periodic sync** (`syncDiscordRole`, every `check_role_interval` hours):
 1. Loads all `discord:user` humans from DB
@@ -305,8 +307,10 @@ Reconciliation syncs Discord role membership with Poracle user registration. Run
    - **Still has role**: Updates name (if `update_user_names`), syncs `blocked_alerts` from `command_security`
 
 **Event-driven** (`GuildMemberUpdate`, `GuildMemberRemove`):
-- discordgo gateway events trigger `reconcileSingleUser()` for immediate role change detection
+- disgo gateway events trigger `reconcileSingleUser()` for immediate role change detection
 - Requires `GuildMembers` privileged gateway intent enabled in Discord Developer Portal
+- The gateway also requests the `GUILDS` intent (not privileged, no operator action). Its channel/thread delete events auto-disable the registered Poracle row (`admin_disable = 1`) and post an admin notice. Before the disgo port the bot never received these events, so deletes were silently ignored.
+- The Discord library is `github.com/disgoorg/disgo`, v0.21.0 or later (v0.20.0 lacks gateway fixes #538, #676, #680, #686 and the REST rate-limiter fixes #688 and #692). disgo logs are routed into logrus. Design: `docs/superpowers/specs/2026-12-09-disgo-port-design.md`.
 
 **Area Security mode** (`[area_security] enabled = true`):
 - Instead of a single `user_role` list, roles are mapped to communities
@@ -421,7 +425,7 @@ These rules govern who can execute commands, what they target, and where they ca
 | Command | Behavior | Reason |
 |---------|----------|--------|
 | `!poracle` (all language variants) | Skips BuildTarget entirely, always targets sender | Registration command — runs in designated registration channels, has own `IsRegistrationChannel` validation |
-| Discord-specific commands (`!channel`, `!webhook`, `!role`, `!autocreate`, `!poracle-clean`, `!poracle-id`, `!poracle-emoji`) | Handled before BuildTarget by `handleDiscordCommand` | Require discordgo session directly, have their own permission checks |
+| Discord-specific commands (`!channel`, `!webhook`, `!role`, `!autocreate`, `!poracle-clean`, `!poracle-id`, `!poracle-emoji`) | Handled before BuildTarget by `handleDiscordCommand` | Require the disgo client directly, have their own permission checks |
 
 #### Permission levels
 
@@ -669,13 +673,13 @@ DTS (Data Template System) templates are Handlebars templates rendered by the Go
 
 Templates are loaded from `config/dts.json` (or `fallbacks/dts.json` as fallback), plus additional JSON and TOML files from `config/dts/`. Each template entry may use:
 - Inline `template` object — JSON that gets stringified after processing
-- Inline `template` string — raw Handlebars source. Common in TOML entries where multi-line `"""..."""` bodies land directly in this field; not double-encoded as JSON
+- Inline `template` string — raw Handlebars source. Common in TOML entries where multi-line `'''...'''` bodies land directly in this field; not double-encoded as JSON
 - `"templateFile": "dts/fort_update.txt"` — external file read as raw Handlebars text (NOT parsed as JSON). This allows non-JSON constructs like unquoted Handlebars expressions in value positions.
 - `"@include filename"` — include directive for shared partials (resolved from `config/dts/`)
 - Array values for multi-line `description` fields — joined into strings (only arrays of all strings; arrays containing objects like `embed.fields` are preserved)
 - `buttons[]` — operator-authored Discord button definitions attached to this template; see "Buttons" below. Empty when not opted in; effectively a no-op when `[snapshots] enabled = false`.
 
-**TOML format** (`internal/dts/toml_loader.go`, `toml_writer.go`): Files under `config/dts/*.toml` are loaded via BurntSushi/toml. The wire shape is an array of `[[entry]]` blocks with TOML-native nesting for `buttons` (`[[entry.buttons]]`) and multi-line bodies via `"""..."""`. The processor preserves the source format per entry (`sourceFormat = "json"` or `"toml"`) and re-encodes back to the original on save. TOML round-trips DO NOT preserve comments or operator-chosen key ordering — every save takes a pre-write backup into `config/backups/` before rewriting. The editor speaks JSON only; the round-trip is transparent to it.
+**TOML format** (`internal/dts/toml_loader.go`, `toml_writer.go`): Files under `config/dts/*.toml` are loaded via BurntSushi/toml. The wire shape is an array of `[[entry]]` blocks with TOML-native nesting for `buttons` (`[[entry.buttons]]`) and multi-line bodies as literal strings (`'''...'''`, so JSON escapes like `\n` stay as written; the writer falls back to an escaped `"""` only when a body contains `'''` or a control character other than tab/newline). The processor preserves the source format per entry (`sourceFormat = "json"` or `"toml"`) and re-encodes back to the original on save. TOML round-trips DO NOT preserve comments or operator-chosen key ordering — every save takes a pre-write backup into `config/backups/` before rewriting. The editor speaks JSON only; the round-trip is transparent to it.
 
 **DTS Partials** (`config/partials.json` or `fallbacks/partials.json`): Named Handlebars partials loaded per-template and registered with raymond before rendering. Reloaded on DTS reload (`/api/reload`). Partials are available in templates via `{{> partialName}}`.
 
@@ -921,13 +925,17 @@ Discord/Telegram fetch to display the image.
 `cmd/processor/tilemode.go` decides per render batch:
 
 - `Skip` — template doesn't reference `{{staticMap}}`.
-- `Inline` — every destination supports upload-images (Discord with `uploadEmbedImages=true`). The processor POSTs for bytes directly (no pregenerate); bytes flow through `RenderJob.TileImageData` and attach to each `delivery.Job`. No second fetch.
+- `Inline` — every destination supports upload-images (Discord with `uploadEmbedImages=true`). The processor POSTs for bytes directly (no pregenerate); bytes flow through `RenderJob.TileImageData` and attach to each `delivery.Job`. No second fetch. On success `{{staticMap}}` is a stand-in that delivery replaces with the upload: the `[fallbacks] static_map` URL, or `attachment://map.png` when that is empty (an empty stand-in made delivery skip the upload). On failure it stays the fallback (or empty, so no image). Wherever an `attachment://` image can't be uploaded (no bytes, embeds after the first, upload off, button responses) delivery drops it rather than send a dangling reference.
 - `URL` — at least one destination needs a fetchable URL (Telegram always; Discord with `uploadEmbedImages=false`). The processor pregenerates; the returned URL is embedded in the rendered message; each consumer fetches the URL itself. If `uploadEmbedImages=true` and no Telegram/upload-off destinations are in the batch, this mode isn't used.
 - `URLWithBytes` — mixed batches where some destinations need a URL (Telegram / upload-off Discord) and some would benefit from prefetched bytes (Discord with `uploadEmbedImages=true`). The processor pregenerates once to obtain the public URL, then issues a single internal GET via `static_internal_url` for the bytes. The public URL goes into the message; the bytes attach to every `delivery.Job` in the batch. Delivery's existing `len(StaticMapData) > 0 && imageURL != ""` short-circuit in `delivery/discord.go` means Discord-upload jobs consume the bytes (no per-destination fetch), Telegram jobs ignore them, and upload-off Discord jobs also ignore them (because `NormalizeAndExtractImage` returns empty `imageURL` when `uploadImages=false`).
 
 Why `URLWithBytes` exists: before this mode, a single event fanning out to N Discord-upload destinations plus a Telegram destination triggered N separate downloads of the public URL from the processor (one per destination, inside each job's critical section). Each download was a chance for Cloudflare-style proxy buffering to fail — losing the map for that destination. `URLWithBytes` collapses those N downloads into one, routes it through the internal URL, and guarantees the same bytes for every Discord destination in the batch.
 
-**Per-message byte gating** (`tileBytesForMessage` in `cmd/processor/render.go`): the batch tile mode is decided once for all matched users, but the bytes are attached **per rendered message** — only when that message's embed image URL equals the resolved `staticMap` tile URL. A single event fans out to many templates: one may render `{{staticMap}}` (gets the bytes), another may set a static image (`"image":{"url":"https://…/x.png"}`) or a **hand-built** tileserver URL (`https://…/staticmap/poracle-monster?imgUrl={{imgUrl}}&…`). The hand-built case is exactly why gating happens here and not on `tileMode` alone: `UsesTile` matches the substring `staticmap`, so a hand-built URL trips it and the batch generates bytes even though that template renders its own URL. Without gating, delivery's `len(StaticMapData) > 0 && imageURL != ""` short-circuit would upload the poracle tile over the operator's chosen image. Gating returns nil bytes for those messages so delivery downloads their real image instead.
+**Per-message byte gating** (`tileBytesForMessage` in `cmd/processor/render.go`): the batch tile mode is decided once for all matched users, but the bytes are attached **per rendered message** — only when that message's embed image URL equals the resolved `staticMap` tile URL. A single event fans out to many templates: one may render `{{staticMap}}` (gets the bytes), another may set a static image (`"image":{"url":"https://…/x.png"}`) or a **hand-built** tileserver URL (`https://…/staticmap/poracle-monster?imgUrl={{imgUrl}}&…`). The hand-built case is exactly why gating happens here and not on `tileMode` alone: `UsesTile` matches the substring `staticmap`, so a hand-built URL trips it and the batch generates bytes even though that template renders its own URL. Without gating, delivery's `len(StaticMapData) > 0 && imageURL != ""` short-circuit would upload the poracle tile over the operator's chosen image. Gating returns nil bytes for those messages so delivery downloads their real image instead. The tile URL comes from `jobTileURL`, which also checks the per-language maps, where a per-user weather tile (`show_altered_pokemon_static_map`) is written.
+
+**Tile mode per template type** (`tileModeFor`): a pokemon event checks matched users against `monster` (`monsterNoIv` when unencountered, falling back to `monster` like the renderer) and prior-only users against `monsterChanged` (`pokemonTileAudiences`).
+
+**Shared image downloads** (`delivery/image_fetch.go`): the Discord sender downloads embed images for upload through an `imageFetcher` (singleflight plus a 2-minute, 64-entry cache), so N destinations with the same image make one download.
 
 ## Configuration
 

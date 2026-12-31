@@ -1,4 +1,5 @@
 {
+  "type": 1,
   "name": "egg",
   "description": "Track an egg / raid level",
   "options": [
@@ -6,10 +7,7 @@
       "type": 3,
       "name": "level",
       "description": "Egg / raid level",
-      "channel_types": null,
       "required": true,
-      "options": null,
-      "autocomplete": false,
       "choices": [
         {
           "name": "Tier 1",
@@ -61,10 +59,6 @@
       "type": 4,
       "name": "team",
       "description": "Required gym-control team",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
       "choices": [
         {
           "name": "Harmony",
@@ -87,21 +81,12 @@
     {
       "type": 4,
       "name": "distance",
-      "description": "Alert radius in metres",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
-      "choices": null
+      "description": "Alert radius in metres"
     },
     {
       "type": 3,
       "name": "clean",
       "description": "Auto-delete the alert when the egg hatches",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
       "choices": [
         {
           "name": "Yes",
@@ -113,10 +98,6 @@
       "type": 3,
       "name": "edit",
       "description": "Update the alert in place (e.g. RSVP changes)",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": false,
       "choices": [
         {
           "name": "Yes",
@@ -128,31 +109,19 @@
       "type": 3,
       "name": "template",
       "description": "DTS template name",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": true,
-      "choices": null
+      "autocomplete": true
     },
     {
       "type": 3,
       "name": "location",
       "description": "Use a saved location instead of your default (requires distance:)",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": true,
-      "choices": null
+      "autocomplete": true
     },
     {
       "type": 3,
       "name": "areas",
       "description": "Restrict to specific areas (comma-separated)",
-      "channel_types": null,
-      "required": false,
-      "options": null,
-      "autocomplete": true,
-      "choices": null
+      "autocomplete": true
     }
   ]
 }

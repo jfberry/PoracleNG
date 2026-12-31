@@ -3,37 +3,98 @@ package slash
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/events"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/pokemon/poracleng/processor/internal/bot"
 	"github.com/pokemon/poracleng/processor/internal/delivery"
+	"github.com/pokemon/poracleng/processor/internal/discordbot/disgoutil"
 )
+
+// responder answers one interaction: the initial response (a deferral or
+// autocomplete choices), edits of the deferred response, and follow-ups.
+type responder interface {
+	deferEphemeral() error
+	editOriginal(discord.MessageUpdate) error
+	followup(discord.MessageCreate) error
+	autocomplete([]discord.AutocompleteChoice) error
+}
+
+// interactionsAPI is the REST surface the responder uses after the initial
+// response: the interaction-token webhook endpoints.
+type interactionsAPI interface {
+	UpdateInteractionResponse(applicationID snowflake.ID, interactionToken string, messageUpdate discord.MessageUpdate, opts ...rest.RequestOpt) (*discord.Message, error)
+	CreateFollowupMessage(applicationID snowflake.ID, interactionToken string, messageCreate discord.MessageCreate, opts ...rest.RequestOpt) (*discord.Message, error)
+}
+
+// eventResponder answers through the gateway event's responder (the
+// initial response) and the interaction-token REST endpoints.
+type eventResponder struct {
+	respond events.InteractionResponderFunc
+	api     interactionsAPI
+	appID   snowflake.ID
+	token   string
+}
+
+func (r eventResponder) deferEphemeral() error {
+	return r.respond(discord.InteractionResponseTypeDeferredCreateMessage, discord.MessageCreate{Flags: discord.MessageFlagEphemeral})
+}
+
+func (r eventResponder) editOriginal(m discord.MessageUpdate) error {
+	if r.api == nil {
+		return errNoInteractionsAPI
+	}
+	_, err := r.api.UpdateInteractionResponse(r.appID, r.token, m)
+	return err
+}
+
+func (r eventResponder) followup(m discord.MessageCreate) error {
+	if r.api == nil {
+		return errNoInteractionsAPI
+	}
+	_, err := r.api.CreateFollowupMessage(r.appID, r.token, m)
+	return err
+}
+
+func (r eventResponder) autocomplete(choices []discord.AutocompleteChoice) error {
+	return r.respond(discord.InteractionResponseTypeAutocompleteResult, discord.AutocompleteResult{Choices: choices})
+}
+
+var errNoInteractionsAPI = errors.New("slash: no REST client for interaction responses")
+
+// dmAPI is the REST surface for Reply.IsDM sends.
+type dmAPI interface {
+	CreateDMChannel(userID snowflake.ID, opts ...rest.RequestOpt) (*discord.DMChannel, error)
+	CreateMessage(channelID snowflake.ID, messageCreate discord.MessageCreate, opts ...rest.RequestOpt) (*discord.Message, error)
+}
 
 // Send dispatches a Reply slice to Discord. Pre: interaction has been deferred.
 // All slash responses are ephemeral. Reply.IsDM=true triggers a real DM send
-// (persistent in user's DM history) plus an ephemeral confirmation in-channel.
-// First non-DM reply → InteractionResponseEdit. Subsequent → FollowupCreate.
+// (persistent in user's DM history) through dm, plus an ephemeral
+// confirmation in-channel. First non-DM reply edits the deferred response;
+// subsequent ones are ephemeral follow-ups.
 //
 // Replies carrying ImageURL (e.g. /area overview's static-map tile) or a raw
 // Embed JSON blob are rendered as Discord embeds; long Text is chunked into
 // 2000-byte pieces. Image bytes are downloaded server-side and attached as a
 // multipart file so localhost/internal tileserver URLs still render in client.
-func Send(s *discordgo.Session, ic *discordgo.InteractionCreate, replies []bot.Reply) error {
+func Send(r responder, dm dmAPI, userID string, replies []bot.Reply) error {
 	firstInteractionUsed := false
-	for _, r := range replies {
-		if r.IsDM {
-			if err := sendToDM(s, ic, r); err != nil {
+	for _, rep := range replies {
+		if rep.IsDM {
+			if err := sendToDM(dm, userID, rep); err != nil {
 				return err
 			}
 			if !firstInteractionUsed {
 				confirm := "✅ Sent to DM"
-				if _, err := s.InteractionResponseEdit(ic.Interaction, &discordgo.WebhookEdit{
-					Content: &confirm,
-				}); err != nil {
+				if err := r.editOriginal(discord.MessageUpdate{Content: &confirm}); err != nil {
 					return err
 				}
 				firstInteractionUsed = true
@@ -44,30 +105,15 @@ func Send(s *discordgo.Session, ic *discordgo.InteractionCreate, replies []bot.R
 		// Build the payload (text + embeds + files). When the reply has
 		// an ImageURL, all the text rides in the embed's description so
 		// it isn't doubled up as bare content alongside the image.
-		payloads := buildReplyPayloads(r)
+		payloads := buildReplyPayloads(rep)
 		for _, p := range payloads {
 			if !firstInteractionUsed {
-				edit := &discordgo.WebhookEdit{}
-				if p.content != "" {
-					edit.Content = &p.content
-				}
-				if len(p.embeds) > 0 {
-					edit.Embeds = &p.embeds
-				}
-				if len(p.files) > 0 {
-					edit.Files = p.files
-				}
-				if _, err := s.InteractionResponseEdit(ic.Interaction, edit); err != nil {
+				if err := r.editOriginal(p.update()); err != nil {
 					return err
 				}
 				firstInteractionUsed = true
 			} else {
-				if _, err := s.FollowupMessageCreate(ic.Interaction, true, &discordgo.WebhookParams{
-					Content: p.content,
-					Embeds:  p.embeds,
-					Files:   p.files,
-					Flags:   discordgo.MessageFlagsEphemeral,
-				}); err != nil {
+				if err := r.followup(p.create()); err != nil {
 					return err
 				}
 			}
@@ -77,11 +123,39 @@ func Send(s *discordgo.Session, ic *discordgo.InteractionCreate, replies []bot.R
 }
 
 // replyPayload is the per-message subset of fields we feed to either the
-// initial InteractionResponseEdit or a follow-up.
+// edit of the deferred response or a follow-up.
 type replyPayload struct {
 	content string
-	embeds  []*discordgo.MessageEmbed
-	files   []*discordgo.File
+	embeds  []discord.Embed
+	files   []*discord.File
+}
+
+// update is the payload as an edit of the deferred response. Empty parts are
+// left out so the edit doesn't clear them.
+func (p replyPayload) update() discord.MessageUpdate {
+	var m discord.MessageUpdate
+	if p.content != "" {
+		content := p.content
+		m.Content = &content
+	}
+	if len(p.embeds) > 0 {
+		embeds := p.embeds
+		m.Embeds = &embeds
+	}
+	if len(p.files) > 0 {
+		m.Files = p.files
+	}
+	return m
+}
+
+// create is the payload as an ephemeral follow-up.
+func (p replyPayload) create() discord.MessageCreate {
+	return discord.MessageCreate{
+		Content: p.content,
+		Embeds:  p.embeds,
+		Files:   p.files,
+		Flags:   discord.MessageFlagEphemeral,
+	}
 }
 
 // buildReplyPayloads produces one or more payloads for a single bot.Reply.
@@ -97,25 +171,24 @@ func buildReplyPayloads(r bot.Reply) []replyPayload {
 	// ImageURL — download bytes + attach as multipart, with text in the
 	// embed description. Falls back to a URL-only embed if download fails.
 	if r.ImageURL != "" {
-		embed := &discordgo.MessageEmbed{}
+		embed := discord.Embed{}
 		if r.Text != "" {
 			embed.Description = r.Text
 		}
 		imageData, err := delivery.DownloadImage(http.DefaultClient, r.ImageURL)
 		if err == nil {
-			embed.Image = &discordgo.MessageEmbedImage{URL: "attachment://map.png"}
+			embed.Image = &discord.EmbedResource{URL: "attachment://map.png"}
 			return []replyPayload{{
-				embeds: []*discordgo.MessageEmbed{embed},
-				files: []*discordgo.File{{
-					Name:        "map.png",
-					ContentType: "image/png",
-					Reader:      bytes.NewReader(imageData),
+				embeds: []discord.Embed{embed},
+				files: []*discord.File{{
+					Name:   "map.png",
+					Reader: bytes.NewReader(imageData),
 				}},
 			}}
 		}
 		log.Warnf("slash: download image %s: %v — falling back to URL embed", r.ImageURL, err)
-		embed.Image = &discordgo.MessageEmbedImage{URL: r.ImageURL}
-		return []replyPayload{{embeds: []*discordgo.MessageEmbed{embed}}}
+		embed.Image = &discord.EmbedResource{URL: r.ImageURL}
+		return []replyPayload{{embeds: []discord.Embed{embed}}}
 	}
 
 	// File attachment (e.g. a long !tracked list rendered to tracked.txt).
@@ -123,7 +196,7 @@ func buildReplyPayloads(r bot.Reply) []replyPayload {
 	if r.Attachment != nil {
 		return []replyPayload{{
 			content: r.Text,
-			files: []*discordgo.File{{
+			files: []*discord.File{{
 				Name:   r.Attachment.Filename,
 				Reader: bytes.NewReader(r.Attachment.Content),
 			}},
@@ -164,14 +237,12 @@ func parseEmbedJSON(raw json.RawMessage) (replyPayload, bool) {
 		p.content = content
 	}
 	if e, ok := fields["embed"]; ok {
-		var embed discordgo.MessageEmbed
-		if json.Unmarshal(e, &embed) == nil {
-			p.embeds = append(p.embeds, &embed)
+		if embed, ok := disgoutil.DecodeEmbed(e); ok {
+			p.embeds = append(p.embeds, embed)
 		}
 	}
 	if e, ok := fields["embeds"]; ok {
-		var embeds []*discordgo.MessageEmbed
-		if json.Unmarshal(e, &embeds) == nil {
+		if embeds, ok := disgoutil.DecodeEmbeds(e); ok {
 			p.embeds = append(p.embeds, embeds...)
 		}
 	}
@@ -181,21 +252,26 @@ func parseEmbedJSON(raw json.RawMessage) (replyPayload, bool) {
 	return p, true
 }
 
-// sendToDM opens a DM channel with the interaction's invoking user and sends
-// the reply text there. The caller is responsible for any ephemeral
-// confirmation in the originating channel.
-func sendToDM(s *discordgo.Session, ic *discordgo.InteractionCreate, r bot.Reply) error {
-	userID := interactionUserID(ic)
-	if userID == "" {
+// sendToDM opens a DM channel with the invoking user and sends the reply
+// text there. The caller is responsible for any ephemeral confirmation in
+// the originating channel. A user ID that is not a snowflake fails with no
+// request.
+func sendToDM(dm dmAPI, userID string, r bot.Reply) error {
+	uID, ok := disgoutil.ParseID(userID)
+	if !ok {
 		return fmt.Errorf("cannot resolve user for DM")
 	}
-	ch, err := s.UserChannelCreate(userID)
+	if dm == nil {
+		return fmt.Errorf("open DM channel: no REST client")
+	}
+	ch, err := dm.CreateDMChannel(uID)
 	if err != nil {
 		return fmt.Errorf("open DM channel: %w", err)
 	}
-	_, err = s.ChannelMessageSendComplex(ch.ID, &discordgo.MessageSend{
-		Content: r.Text,
-	})
+	if ch == nil {
+		return fmt.Errorf("open DM channel: empty response")
+	}
+	_, err = dm.CreateMessage(ch.ID(), discord.MessageCreate{Content: r.Text})
 	return err
 }
 
@@ -207,9 +283,9 @@ func splitReplyText(text string) []string {
 
 // renderInitial is kept for backwards-compat with existing tests that
 // pin the ephemeral-flag invariant. New code should call buildReplyPayloads.
-func renderInitial(r bot.Reply) *discordgo.InteractionResponseData {
-	return &discordgo.InteractionResponseData{
+func renderInitial(r bot.Reply) discord.MessageCreate {
+	return discord.MessageCreate{
 		Content: r.Text,
-		Flags:   discordgo.MessageFlagsEphemeral,
+		Flags:   discord.MessageFlagEphemeral,
 	}
 }
