@@ -1,21 +1,21 @@
 module github.com/pokemon/poracleng/processor
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/BurntSushi/toml v1.6.0
-	github.com/akrylysov/pogreb v0.10.2
+	github.com/akrylysov/pogreb v0.11.0
 	github.com/danielgtaylor/huma/v2 v2.41.0
-	// Pinned to master 84243699 (post-v0.20.0): needs gateway fixes #538, #676,
-	// #680 and #686 and the REST rate-limiter race fix #688 (our issue #687),
-	// none of which are in a tagged release yet.
-	github.com/disgoorg/disgo v0.20.1-0.20261210004541-84243699e5ef
+	// v0.21.0 or later: needs gateway fixes #538, #676, #680 and #686 and the
+	// REST rate-limiter fixes #688 (our issue #687) and #692, none of which
+	// are in v0.20.0.
+	github.com/disgoorg/disgo v0.21.0
 	github.com/disgoorg/snowflake/v2 v2.0.3
-	github.com/gin-gonic/gin v1.12.0
-	github.com/go-sql-driver/mysql v1.10.2
-	github.com/go-telegram/bot v1.30.0
+	github.com/gin-gonic/gin v1.13.0
+	github.com/go-sql-driver/mysql v1.11.0
+	github.com/go-telegram/bot v1.33.0
 	github.com/golang-migrate/migrate/v4 v4.20.1
-	github.com/golang/geo v0.0.0-20261106073233-5e8d6967632a
+	github.com/golang/geo v0.0.0-20261230143411-6f3754ae3639
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/guregu/null/v6 v6.0.0
@@ -25,7 +25,7 @@ require (
 	github.com/mailgun/raymond/v2 v2.0.48
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
-	github.com/ringsaturn/tzf/v2 v2.3.0
+	github.com/ringsaturn/tzf/v2 v2.3.1
 	github.com/sirupsen/logrus v1.10.2
 	github.com/sony/gobreaker/v2 v2.4.0
 	github.com/stretchr/testify v1.12.1
@@ -67,7 +67,7 @@ require (
 	github.com/prometheus/procfs v0.23.0 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/quic-go/quic-go v0.65.0 // indirect
-	github.com/ringsaturn/tzf-dist v0.0.2026-f // indirect
+	github.com/ringsaturn/tzf-dist v0.0.2026-f-fix1 // indirect
 	github.com/sasha-s/go-csync v0.0.0-20240107134140-fcbab37b09ad // indirect
 	github.com/tidwall/geoindex v1.7.0 // indirect
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
@@ -75,8 +75,8 @@ require (
 	go.mongodb.org/mongo-driver/v2 v2.10.1 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/arch v0.33.0 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect

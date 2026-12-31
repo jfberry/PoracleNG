@@ -289,7 +289,7 @@ func chunkButtonsIntoRows(masterID string, threads []threadCacheEntry) []discord
 	for i := 0; i < len(threads); i += pickerButtonsPerRow {
 		end := min(i+pickerButtonsPerRow, len(threads))
 		rowChunk := threads[i:end]
-		buttons := make([]discord.InteractiveComponent, 0, len(rowChunk))
+		buttons := make([]discord.ActionRowSubComponent, 0, len(rowChunk))
 		for _, th := range rowChunk {
 			buttons = append(buttons, discord.ButtonComponent{
 				Label:    th.Label,
