@@ -64,7 +64,12 @@ func (apt *ActivePokemonTracker) Register(cellID, userID, encounterID string, po
 		}
 	}
 
-	// Add/update the entry
+	// Add/update the entry. A re-send keeps the boost state of the first
+	// sighting: that is what the user's alert showed, and it is what a later
+	// weather change must be compared against (see affectedByChange).
+	if prev, ok := encounters[encounterID]; ok {
+		pokemon.Boosted = prev.Boosted
+	}
 	encounters[encounterID] = &pokemon
 
 	// Enforce per-user cap: if over limit, remove oldest by DisappearTime
@@ -83,10 +88,10 @@ func (apt *ActivePokemonTracker) Register(cellID, userID, encounterID string, po
 	}
 }
 
-// GetAffectedPokemon returns pokemon for a user in a cell that are affected by
-// a weather change from oldWeather to newWeather. Expired entries are pruned.
-// Returns up to maxCount results.
-func (apt *ActivePokemonTracker) GetAffectedPokemon(cellID, userID string, oldWeather, newWeather int, maxCount int) []ActivePokemon {
+// GetAffectedPokemon returns pokemon for a user in a cell whose boost would
+// differ under newWeather from the boost they were alerted with. Expired
+// entries are pruned. Returns up to maxCount results.
+func (apt *ActivePokemonTracker) GetAffectedPokemon(cellID, userID string, newWeather int, maxCount int) []ActivePokemon {
 	apt.mu.Lock()
 	defer apt.mu.Unlock()
 
@@ -108,7 +113,7 @@ func (apt *ActivePokemonTracker) GetAffectedPokemon(cellID, userID string, oldWe
 			continue
 		}
 
-		if affectedByChange(p, oldWeather, newWeather) {
+		if affectedByChange(p, newWeather) {
 			result = append(result, *p)
 			if len(result) >= maxCount {
 				break
@@ -119,23 +124,20 @@ func (apt *ActivePokemonTracker) GetAffectedPokemon(cellID, userID string, oldWe
 	return result
 }
 
-// affectedByChange reports whether a weather change flips p's boost.
+// affectedByChange reports whether newWeather flips p's boost relative to the
+// boost the user's alert showed.
 //
-// The boost state before the change is derived from oldWeather and p's types
-// rather than read from p.Boosted. Golbat re-sends pokemon under the new
-// weather quickly, often before the change event is consumed, and each
-// re-send overwrites p.Boosted with the post-change state — so the stored
-// flag would show no flip and the alert would be silently dropped. When the
-// change carries no recognised old weather, the stored flag is the only
-// signal left.
-func affectedByChange(p *ActivePokemon, oldWeather, newWeather int) bool {
-	if _, known := gamedata.WeatherTypeBoost[oldWeather]; !known {
-		return gamedata.IsAffectedByWeatherChange(p.Types, p.Boosted, newWeather)
-	}
-	if len(p.Types) == 0 {
-		return false
-	}
-	return gamedata.IsBoostedByWeather(p.Types, oldWeather) != gamedata.IsBoostedByWeather(p.Types, newWeather)
+// The before-state is the boost at the pokemon's first sighting (Register
+// keeps it across re-sends), not one derived from the change's old weather.
+// Deriving it from old weather assumes every pokemon was seen before the
+// change, but the hour's first spawns usually arrive a few seconds before the
+// weather webhook: a pokemon first seen already boosted under the new weather
+// was then listed as changed even though its alert showed the new stats.
+// Reading the latest sighting's flag instead fails the other way — Golbat
+// re-sends pokemon under the new weather, often before the change event is
+// consumed, which would hide a real flip.
+func affectedByChange(p *ActivePokemon, newWeather int) bool {
+	return gamedata.IsAffectedByWeatherChange(p.Types, p.Boosted, newWeather)
 }
 
 func (apt *ActivePokemonTracker) cleanupLoop() {
