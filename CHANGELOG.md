@@ -48,6 +48,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Renaming a slash option in `custom.en.json` no longer breaks it.**
+  Overriding a `slash.opt.*` or `slash.cmd.*` name (for example
+  `"slash.opt.raid.boss": "pokemon"`) changed the registered name, but the
+  command still looked for the built-in one, so the option was silently
+  ignored, a renamed sub-command fell through to an error, and autocomplete
+  stopped matching. Renamed commands, groups, sub-commands and options now
+  work end to end (#376).
 - **Fewer missing maps when the processor is busy** (for example weather
   changes at the top of the hour):
   - Under render-queue pressure, a tile that had already arrived was thrown
