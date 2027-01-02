@@ -10,6 +10,7 @@ import (
 	raymond "github.com/mailgun/raymond/v2"
 	log "github.com/sirupsen/logrus"
 
+	"github.com/pokemon/poracleng/processor/internal/buttons"
 	"github.com/pokemon/poracleng/processor/internal/db"
 	"github.com/pokemon/poracleng/processor/internal/delivery"
 	"github.com/pokemon/poracleng/processor/internal/gamedata"
@@ -460,15 +461,7 @@ func (r *Renderer) renderForUsers(
 			rawMessage = appendPingToRaw(rawMessage, user.Ping)
 		}
 
-		// Attach interactive button components (#109). Only Discord
-		// supports the component shape we emit; Telegram clicks would
-		// need a different bytes path and are deferred (#112).
-		if r.buttonsEnabled && platform == "discord" {
-			defs := r.templates.GetButtons(templateType, platform, templateID, language)
-			if len(defs) > 0 {
-				rawMessage = InjectDiscordComponents(rawMessage, defs, view, deliveryTargetType(user.Type), r.recipientIsAdmin(user.Type, user.ID), r.evalShowIf, logReference)
-			}
-		}
+		rawMessage = r.attachButtons(rawMessage, r.buttonDefs(templateType, platform, templateID, language), view, user, logReference)
 
 		emojiSlice := extractEmojiSlice(view)
 
@@ -499,6 +492,25 @@ func (r *Renderer) renderForUsers(
 	}
 
 	return jobs
+}
+
+// buttonDefs returns the buttons to consider for a rendered template, or nil
+// when it can't carry any. Only Discord supports the component shape we emit
+// (#109); Telegram is deferred (#112). Quest summaries are delivered without
+// a snapshot, so a click on one could never be resolved.
+func (r *Renderer) buttonDefs(templateType, platform, templateID, language string) []buttons.Def {
+	if !r.buttonsEnabled || platform != "discord" || templateType == "questSummary" {
+		return nil
+	}
+	return r.templates.GetButtons(templateType, platform, templateID, language)
+}
+
+// attachButtons adds the button components that apply to this recipient.
+func (r *Renderer) attachButtons(msg json.RawMessage, defs []buttons.Def, view any, user webhook.MatchedUser, logReference string) json.RawMessage {
+	if len(defs) == 0 {
+		return msg
+	}
+	return InjectDiscordComponents(msg, defs, view, deliveryTargetType(user.Type), r.recipientIsAdmin(user.Type, user.ID), r.evalShowIf, logReference)
 }
 
 // evalShowIf compiles and runs a button's show_if expression against the
@@ -685,6 +697,8 @@ func (r *Renderer) renderGrouped(
 
 		emojiSlice := extractEmojiSlice(view)
 
+		defs := r.buttonDefs(templateType, key.platform, key.templateID, key.language)
+
 		// Create a job for each user in the group
 		for _, user := range g.users {
 			// json.RawMessage is a []byte — shared safely when no ping.
@@ -693,6 +707,9 @@ func (r *Renderer) renderGrouped(
 			if user.Ping != "" {
 				userMessage = appendPingToRaw(rawMessage, user.Ping)
 			}
+			// Per user, not per group: applies_to and visible_to depend on
+			// the recipient.
+			userMessage = r.attachButtons(userMessage, defs, view, user, logReference)
 
 			editKey := ""
 			if db.IsEdit(user.Clean) && editKeyBase != "" {
